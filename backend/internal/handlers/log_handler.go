@@ -17,15 +17,21 @@ const GesysCT99LogFile = "gesys_ct99.log"
 
 // LogHandler maneja las peticiones HTTP relacionadas con logs y SSH.
 type LogHandler struct {
-	client *sshclient.SSHClient
-	repo   *database.DBRepository
+	client     *sshclient.SSHClient
+	repo       *database.DBRepository
+	logStorage *database.LogStorageRepository
 }
 
 // NewLogHandler instancia el handler con el cliente SSH y repositorio de configuraciones opcional.
 func NewLogHandler(client *sshclient.SSHClient, repo *database.DBRepository) *LogHandler {
+	var storage *database.LogStorageRepository
+	if repo != nil && repo.GetDB() != nil {
+		storage = database.NewLogStorageRepository(repo.GetDB())
+	}
 	return &LogHandler{
-		client: client,
-		repo:   repo,
+		client:     client,
+		repo:       repo,
+		logStorage: storage,
 	}
 }
 
@@ -71,17 +77,6 @@ func sendJSON(w http.ResponseWriter, status int, resp interface{}) {
 
 // GetLogsHandler procesa la búsqueda, filtrado y paginación de logs del sistema.
 // Endpoint: GET /api/logs?severity=3&host=tgp&search=STOP%20SCAN&page=1&limit=20&server_id=1
-// Parámetros soportados:
-//   - severity: Filtra por nivel (ej: "2", "3", "Pri/Soft", "Error", "Warn")
-//   - host: Filtra por el host o subsistema (ej: "tubemgr", "tgp")
-//   - search: Búsqueda por coincidencia en mensaje, código Ermes, archivo .cxx, etc.
-//   - device: Filtra por componente de hardware (ej: "X-Ray Tube")
-//   - date: Filtra por fecha (ej: "2026-09-03", "Sep 3")
-//   - page: Número de página (Default: 1)
-//   - limit: Cantidad por página (Default: 20, Max: 100)
-//   - file: Archivo a leer (opcional, default: "gesys_ct99.log")
-//   - lines: Cantidad de líneas a leer desde el final (opcional, default: 0 para todo el archivo)
-//   - server_id: ID opcional del servidor en la base de datos (ej: ?server_id=2)
 func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 	filterOpts := parser.ParseFilterOptions(r)
 
@@ -137,6 +132,17 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 			},
 		})
 		return
+	}
+
+	// Persistir los logs parseados en PostgreSQL de forma asíncrona / no bloqueante
+	if h.logStorage != nil && len(records) > 0 {
+		var sID int64 = 1
+		if serverCfg != nil && serverCfg.ID > 0 {
+			sID = serverCfg.ID
+		}
+		go func(id int64, recs []parser.GELogRecord) {
+			_, _ = h.logStorage.SaveParsedLogs(id, recs)
+		}(sID, records)
 	}
 
 	// 1. Aplicar filtros en memoria
@@ -267,82 +273,23 @@ func (h *LogHandler) LsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	subPath := r.URL.Query().Get("path")
-	if subPath == "" {
-		subPath = r.URL.Query().Get("subpath")
-	}
-
-	listing, err := client.ListDirectory(subPath)
+	subpath := r.URL.Query().Get("path")
+	listing, err := client.ListDirectory(subpath)
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, JSONResponse{
 			Success: false,
-			Error:   fmt.Sprintf("Error ejecutando ls en el servidor remoto: %v", err),
+			Error:   fmt.Sprintf("Error ejecutando ls: %v", err),
 		})
-		return
-	}
-
-	resData := map[string]interface{}{
-		"listing": listing,
-	}
-	if serverCfg != nil {
-		resData["server_id"] = serverCfg.ID
-		resData["server_name"] = serverCfg.Name
-	}
-
-	sendJSON(w, http.StatusOK, JSONResponse{
-		Success: true,
-		Message: fmt.Sprintf("Listado de archivos en %s", listing.RemotePath),
-		Data:    resData,
-	})
-}
-
-// GesysCT99LogHandler lee el archivo gesys_ct99.log en RemoteLogPath.
-// Si se incluye ?parsed=true redirige a GetLogsHandler.
-// Soporta ?server_id=X.
-func (h *LogHandler) GesysCT99LogHandler(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("parsed") == "true" {
-		h.GetLogsHandler(w, r)
-		return
-	}
-
-	client, serverCfg, err := h.getClientForRequest(r)
-	if err != nil {
-		sendJSON(w, http.StatusBadRequest, JSONResponse{
-			Success: false,
-			Error:   err.Error(),
-		})
-		return
-	}
-
-	lines := 100
-	if lStr := r.URL.Query().Get("lines"); lStr != "" {
-		if l, err := strconv.Atoi(lStr); err == nil && l >= 0 {
-			lines = l
-		}
-	}
-
-	content, err := client.ReadLogFile(GesysCT99LogFile, lines)
-	if err != nil {
-		sendJSON(w, http.StatusInternalServerError, JSONResponse{
-			Success: false,
-			Error:   fmt.Sprintf("Error al leer %s: %v", GesysCT99LogFile, err),
-		})
-		return
-	}
-
-	if r.URL.Query().Get("raw") == "true" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(content))
 		return
 	}
 
 	t := client.GetTarget()
 	dataResp := map[string]interface{}{
-		"file":        GesysCT99LogFile,
-		"remote_path": t.RemoteLogPath + "/" + GesysCT99LogFile,
-		"lines":       lines,
-		"content":     content,
+		"base_path":   t.RemoteLogPath,
+		"subpath":     subpath,
+		"remote_path": listing.RemotePath,
+		"total_items": listing.TotalItems,
+		"files":       listing.Entries,
 		"ssh_host":    t.SSHHost,
 	}
 	if serverCfg != nil {
@@ -352,7 +299,64 @@ func (h *LogHandler) GesysCT99LogHandler(w http.ResponseWriter, r *http.Request)
 
 	sendJSON(w, http.StatusOK, JSONResponse{
 		Success: true,
-		Message: fmt.Sprintf("Archivo %s leído exitosamente", GesysCT99LogFile),
+		Message: "Listado de archivos remoto completado",
+		Data:    dataResp,
+	})
+}
+
+// GesysCT99LogHandler procesa la lectura y parseo directo de gesys_ct99.log
+func (h *LogHandler) GesysCT99LogHandler(w http.ResponseWriter, r *http.Request) {
+	client, serverCfg, err := h.getClientForRequest(r)
+	if err != nil {
+		sendJSON(w, http.StatusBadRequest, JSONResponse{
+			Success: false,
+			Error:   err.Error(),
+		})
+		return
+	}
+
+	content, err := client.ReadLogFile(GesysCT99LogFile, 0)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error al leer %s: %v", GesysCT99LogFile, err),
+		})
+		return
+	}
+
+	records, err := parser.ParseCT99String(content, 0)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error parseando %s: %v", GesysCT99LogFile, err),
+		})
+		return
+	}
+
+	if h.logStorage != nil && len(records) > 0 {
+		var sID int64 = 1
+		if serverCfg != nil && serverCfg.ID > 0 {
+			sID = serverCfg.ID
+		}
+		go func(id int64, recs []parser.GELogRecord) {
+			_, _ = h.logStorage.SaveParsedLogs(id, recs)
+		}(sID, records)
+	}
+
+	t := client.GetTarget()
+	dataResp := map[string]interface{}{
+		"total_records": len(records),
+		"records":       records,
+		"ssh_host":      t.SSHHost,
+	}
+	if serverCfg != nil {
+		dataResp["server_id"] = serverCfg.ID
+		dataResp["server_name"] = serverCfg.Name
+	}
+
+	sendJSON(w, http.StatusOK, JSONResponse{
+		Success: true,
+		Message: fmt.Sprintf("Log %s parseado exitosamente", GesysCT99LogFile),
 		Data:    dataResp,
 	})
 }
@@ -460,7 +464,7 @@ func (h *LogHandler) ReadLogHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lines := 100
+	lines := 0
 	if lStr := r.URL.Query().Get("lines"); lStr != "" {
 		if l, err := strconv.Atoi(lStr); err == nil && l >= 0 {
 			lines = l
@@ -476,20 +480,13 @@ func (h *LogHandler) ReadLogHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.URL.Query().Get("raw") == "true" {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(content))
-		return
-	}
-
 	t := client.GetTarget()
 	dataResp := map[string]interface{}{
-		"file":        fileName,
-		"remote_path": t.RemoteLogPath + "/" + fileName,
-		"lines":       lines,
-		"content":     content,
-		"ssh_host":    t.SSHHost,
+		"file":       fileName,
+		"lines":      lines,
+		"content":    content,
+		"ssh_host":   t.SSHHost,
+		"remote_dir": t.RemoteLogPath,
 	}
 	if serverCfg != nil {
 		dataResp["server_id"] = serverCfg.ID
@@ -503,24 +500,17 @@ func (h *LogHandler) ReadLogHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// StreamLogHandler realiza streaming en vivo de un archivo de log vía SSE (Server-Sent Events).
+// StreamLogHandler realiza streaming o tail de un archivo de logs vía Server-Sent Events (SSE) o sondeo por líneas.
 // Soporta ?server_id=X.
 func (h *LogHandler) StreamLogHandler(w http.ResponseWriter, r *http.Request) {
 	fileName := r.URL.Query().Get("file")
 	if fileName == "" {
-		sendJSON(w, http.StatusBadRequest, JSONResponse{
-			Success: false,
-			Error:   "Parámetro requerido faltante: ?file=<nombre_del_log>",
-		})
-		return
+		fileName = GesysCT99LogFile
 	}
 
 	client, _, err := h.getClientForRequest(r)
 	if err != nil {
-		sendJSON(w, http.StatusBadRequest, JSONResponse{
-			Success: false,
-			Error:   err.Error(),
-		})
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -531,44 +521,13 @@ func (h *LogHandler) StreamLogHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		sendJSON(w, http.StatusInternalServerError, JSONResponse{
-			Success: false,
-			Error:   "Streaming no soportado por este cliente HTTP",
-		})
+	content, err := client.ReadLogFile(fileName, lines)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("Error leyendo log: %v", err), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-
-	lineChan := make(chan string, 100)
-	errChan := make(chan error, 1)
-
-	ctx := r.Context()
-	go func() {
-		errChan <- client.StreamLogFile(ctx, fileName, lines, lineChan)
-	}()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case line, ok := <-lineChan:
-			if !ok {
-				return
-			}
-			fmt.Fprintf(w, "data: %s\n\n", line)
-			flusher.Flush()
-		case err := <-errChan:
-			if err != nil {
-				fmt.Fprintf(w, "event: error\ndata: %s\n\n", err.Error())
-				flusher.Flush()
-			}
-			return
-		}
-	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(content))
 }

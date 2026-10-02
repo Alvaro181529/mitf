@@ -23,15 +23,21 @@ func sendError(w http.ResponseWriter, status int, msg string) {
 
 // HardwareHandler maneja las peticiones de métricas de hardware y alertas TSM.
 type HardwareHandler struct {
-	client *sshclient.SSHClient
-	repo   *database.DBRepository
+	client     *sshclient.SSHClient
+	repo       *database.DBRepository
+	logStorage *database.LogStorageRepository
 }
 
 // NewHardwareHandler crea una instancia del handler de hardware con soporte multi-servidor opcional.
 func NewHardwareHandler(client *sshclient.SSHClient, repo *database.DBRepository) *HardwareHandler {
+	var storage *database.LogStorageRepository
+	if repo != nil && repo.GetDB() != nil {
+		storage = database.NewLogStorageRepository(repo.GetDB())
+	}
 	return &HardwareHandler{
-		client: client,
-		repo:   repo,
+		client:     client,
+		repo:       repo,
+		logStorage: storage,
 	}
 }
 
@@ -67,7 +73,20 @@ func (h *HardwareHandler) loadRecords(client *sshclient.SSHClient, lines int) ([
 	if err != nil {
 		return nil, err
 	}
-	return parser.ParseCT99String(content, 0)
+	records, err := parser.ParseCT99String(content, 0)
+	if err == nil && h.logStorage != nil && len(records) > 0 {
+		target := client.GetTarget()
+		var sID int64 = 1
+		if h.repo != nil {
+			if active, _ := h.repo.GetActive(); active != nil && active.SSHHost == target.SSHHost {
+				sID = active.ID
+			}
+		}
+		go func(id int64, recs []parser.GELogRecord) {
+			_, _ = h.logStorage.SaveParsedLogs(id, recs)
+		}(sID, records)
+	}
+	return records, err
 }
 
 // fetchTelemetry ejecuta una extracción directa y rápida de la telemetría en gesys_ct99.log
@@ -109,6 +128,19 @@ END { if (mas) print mas; if (revs) print revs; if (temp) print temp }
 				gantry.Status = "OPERATIONAL"
 			}
 		}
+	}
+
+	// Persistir instantánea de telemetría de hardware en PostgreSQL
+	if h.logStorage != nil {
+		var sID int64 = 1
+		if h.repo != nil {
+			if active, _ := h.repo.GetActive(); active != nil && active.SSHHost == target.SSHHost {
+				sID = active.ID
+			}
+		}
+		go func(id int64, t services.TubeHealthData, g services.GantryStatsData) {
+			_ = h.logStorage.SaveHardwareTelemetrySnapshot(id, t, g)
+		}(sID, tube, gantry)
 	}
 
 	return tube, gantry, tsmHealth
@@ -193,7 +225,7 @@ func (h *HardwareHandler) HardwareSummaryHandler(w http.ResponseWriter, r *http.
 	sendJSON(w, http.StatusOK, response)
 }
 
-// InteractiveMapHandler expone el estado de salud y métricas operativas de cada nodo/subcomponente físico.
+// InteractiveMapHandler devuelve la representación de bloques del mapa interactivo con telemetría viva.
 // GET /api/v1/hardware/interactive-map?server_id=1
 func (h *HardwareHandler) InteractiveMapHandler(w http.ResponseWriter, r *http.Request) {
 	client, serverCfg, err := h.getClientForRequest(r)
@@ -268,6 +300,17 @@ func (h *HardwareHandler) TubeWarmupHandler(w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error procesando rutinas de calentamiento: %v", err))
 		return
+	}
+
+	// Persistir los ciclos de calentamiento parseados en PostgreSQL
+	if h.logStorage != nil && len(routines) > 0 {
+		var sID int64 = 1
+		if serverCfg != nil && serverCfg.ID > 0 {
+			sID = serverCfg.ID
+		}
+		go func(id int64, rts []services.WarmupRoutineCycle) {
+			_, _ = h.logStorage.SaveTubeWarmupCycles(id, rts)
+		}(sID, routines)
 	}
 
 	// Opcional: limitar cantidad de rutinas devueltas si el usuario especifica ?limit=N
@@ -420,6 +463,17 @@ func (h *HardwareHandler) JediCanLogsHandler(w http.ResponseWriter, r *http.Requ
 
 	frames := parser.ParseCANContent(content)
 
+	// Persistir tramas CAN parseadas en PostgreSQL
+	if h.logStorage != nil && len(frames) > 0 {
+		var sID int64 = 1
+		if serverCfg != nil && serverCfg.ID > 0 {
+			sID = serverCfg.ID
+		}
+		go func(id int64, fms []parser.CANFrame) {
+			_, _ = h.logStorage.SaveCANFrames(id, fms)
+		}(sID, frames)
+	}
+
 	sendJSON(w, http.StatusOK, map[string]interface{}{
 		"status":         "success",
 		"timestamp":      time.Now().UTC().Format(time.RFC3339),
@@ -462,6 +516,7 @@ func (h *HardwareHandler) DasErrorsLogsHandler(w http.ResponseWriter, r *http.Re
 		"server_info": buildServerInfo(client, serverCfg),
 		"file":        "dataacq.stderr.log",
 		"lines":       lines,
+		"subsystem":   2,
 		"content":     content,
 	})
 }

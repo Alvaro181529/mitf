@@ -80,7 +80,7 @@ func InitDB() (*DBRepository, error) {
 	return repo, nil
 }
 
-// migrate asegura que las tablas server_configs y atrec_tickets existan en PostgreSQL.
+// migrate asegura que todas las tablas existan en PostgreSQL con sus índices.
 func (r *DBRepository) migrate() error {
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -127,6 +127,99 @@ func (r *DBRepository) migrate() error {
 		resolution_type VARCHAR(100) DEFAULT ''
 	);
 	CREATE INDEX IF NOT EXISTS idx_atrec_tickets_status ON atrec_tickets(status);
+
+	-- Tabla de logs parseados de gesys_ct99.log
+	CREATE TABLE IF NOT EXISTS parsed_logs (
+		id BIGSERIAL PRIMARY KEY,
+		server_id BIGINT NOT NULL DEFAULT 1,
+		sr_id VARCHAR(100) NOT NULL,
+		log_date VARCHAR(100) DEFAULT '',
+		log_timestamp TIMESTAMP WITH TIME ZONE,
+		epoch BIGINT DEFAULT 0,
+		ermes_code VARCHAR(100) DEFAULT '',
+		severity_code INTEGER DEFAULT 1,
+		severity VARCHAR(50) DEFAULT 'Info',
+		host VARCHAR(100) DEFAULT '',
+		process VARCHAR(150) DEFAULT '',
+		source_file VARCHAR(255) DEFAULT '',
+		device VARCHAR(150) DEFAULT '',
+		serial_number VARCHAR(100) DEFAULT '',
+		tube_health_index VARCHAR(50) DEFAULT '',
+		tube_heat_load VARCHAR(50) DEFAULT '',
+		accumulated_scans VARCHAR(50) DEFAULT '',
+		total_slice_count VARCHAR(50) DEFAULT '',
+		mas_accumulated VARCHAR(50) DEFAULT '',
+		gantry_revolutions VARCHAR(50) DEFAULT '',
+		tube_temperature VARCHAR(50) DEFAULT '',
+		message TEXT DEFAULT '',
+		saved_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CONSTRAINT uq_parsed_logs_server_sr_epoch UNIQUE (server_id, sr_id, epoch)
+	);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_server ON parsed_logs(server_id);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_severity ON parsed_logs(severity_code);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_host ON parsed_logs(host);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_epoch ON parsed_logs(epoch DESC);
+
+	-- Tabla de rutinas de calentamiento parseadas
+	CREATE TABLE IF NOT EXISTS parsed_tube_warmup (
+		id BIGSERIAL PRIMARY KEY,
+		server_id BIGINT NOT NULL DEFAULT 1,
+		routine_type VARCHAR(100) NOT NULL,
+		status VARCHAR(50) NOT NULL,
+		start_time TIMESTAMP WITH TIME ZONE,
+		start_epoch BIGINT NOT NULL,
+		end_time TIMESTAMP WITH TIME ZONE,
+		end_epoch BIGINT DEFAULT 0,
+		duration_seconds INTEGER DEFAULT 0,
+		initial_temp_celsius DOUBLE PRECISION DEFAULT 0,
+		final_temp_celsius DOUBLE PRECISION DEFAULT 0,
+		temp_rise_celsius DOUBLE PRECISION DEFAULT 0,
+		process VARCHAR(150) DEFAULT '',
+		start_ermes_code VARCHAR(100) DEFAULT '',
+		end_ermes_code VARCHAR(100) DEFAULT '',
+		start_sr_id VARCHAR(50) DEFAULT '',
+		end_sr_id VARCHAR(50) DEFAULT '',
+		details TEXT DEFAULT '',
+		saved_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CONSTRAINT uq_parsed_tube_warmup UNIQUE (server_id, routine_type, start_epoch)
+	);
+	CREATE INDEX IF NOT EXISTS idx_parsed_warmup_server ON parsed_tube_warmup(server_id);
+
+	-- Tabla de tramas CAN bus (jedi_can_at_error.log)
+	CREATE TABLE IF NOT EXISTS parsed_can_frames (
+		id BIGSERIAL PRIMARY KEY,
+		server_id BIGINT NOT NULL DEFAULT 1,
+		timestamp_ms BIGINT NOT NULL,
+		direction VARCHAR(10) NOT NULL,
+		can_id VARCHAR(50) NOT NULL,
+		dlc INTEGER NOT NULL DEFAULT 0,
+		payload TEXT DEFAULT '',
+		is_heartbeat BOOLEAN DEFAULT false,
+		subsystem_id INTEGER NOT NULL DEFAULT 1,
+		saved_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CONSTRAINT uq_parsed_can_frame UNIQUE (server_id, timestamp_ms, can_id, direction)
+	);
+	CREATE INDEX IF NOT EXISTS idx_parsed_can_server ON parsed_can_frames(server_id);
+	CREATE INDEX IF NOT EXISTS idx_parsed_can_id ON parsed_can_frames(can_id);
+
+	-- Tabla de instantáneas históricas de telemetría de hardware
+	CREATE TABLE IF NOT EXISTS hardware_telemetry_snapshots (
+		id BIGSERIAL PRIMARY KEY,
+		server_id BIGINT NOT NULL DEFAULT 1,
+		recorded_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		tube_status VARCHAR(50) DEFAULT '',
+		accumulated_mas DOUBLE PRECISION DEFAULT 0,
+		usage_percentage_tube DOUBLE PRECISION DEFAULT 0,
+		anode_temp_celsius DOUBLE PRECISION DEFAULT 0,
+		anode_thermal_mhu DOUBLE PRECISION DEFAULT 0,
+		cooling_delay_sec INTEGER DEFAULT 0,
+		gantry_status VARCHAR(50) DEFAULT '',
+		accumulated_revolutions BIGINT DEFAULT 0,
+		usage_percentage_gantry DOUBLE PRECISION DEFAULT 0,
+		rotation_speed_rpm DOUBLE PRECISION DEFAULT 0,
+		emergency_stop_triggered BOOLEAN DEFAULT false
+	);
+	CREATE INDEX IF NOT EXISTS idx_hw_telemetry_server_date ON hardware_telemetry_snapshots(server_id, recorded_at DESC);
 	`
 	if _, err := tx.Exec(query); err != nil {
 		return err
