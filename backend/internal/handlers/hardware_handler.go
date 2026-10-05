@@ -520,3 +520,44 @@ func (h *HardwareHandler) DasErrorsLogsHandler(w http.ResponseWriter, r *http.Re
 		"content":     content,
 	})
 }
+
+// SnapshotsHandler devuelve la lista histórica de snapshots de telemetría de hardware guardados en PostgreSQL.
+// GET /api/v1/hardware/snapshots?server_id=1&limit=100
+func (h *HardwareHandler) SnapshotsHandler(w http.ResponseWriter, r *http.Request) {
+	if h.logStorage == nil {
+		sendJSON(w, http.StatusOK, map[string]interface{}{
+			"status":  "success",
+			"message": "Almacenamiento persistente en base de datos no inicializado",
+			"data":    []interface{}{},
+			"total":   0,
+		})
+		return
+	}
+
+	var serverID int64 = 0
+	if sIDStr := r.URL.Query().Get("server_id"); sIDStr != "" {
+		if id, err := strconv.ParseInt(sIDStr, 10, 64); err == nil && id > 0 {
+			serverID = id
+		}
+	}
+
+	limit := 100
+	if lStr := r.URL.Query().Get("limit"); lStr != "" {
+		if l, err := strconv.Atoi(lStr); err == nil && l > 0 {
+			limit = l
+		}
+	}
+
+	snapshots, err := h.logStorage.GetHardwareTelemetrySnapshots(serverID, limit)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error consultando snapshots: %v", err))
+		return
+	}
+
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"status":    "success",
+		"server_id": serverID,
+		"total":     len(snapshots),
+		"data":      snapshots,
+	})
+}

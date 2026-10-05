@@ -259,3 +259,38 @@ export interface ATRECInitialData {
   description: string
   source_log_id?: string
 }
+
+// -------------------------------------------------------------
+// Auditoría de Sincronización y Snapshots en Base de Datos (PostgreSQL)
+// -------------------------------------------------------------
+export interface LogFileSyncStatus {
+  id: number
+  server_id: number
+  filename: string
+  file_path: string
+  file_size: string
+  file_mod_time: string
+  file_checksum: string
+  last_lines_read: number
+  total_records_parsed: number
+  new_records_inserted: number
+  created_at: string
+  updated_at: string
+}
+
+export interface HardwareTelemetrySnapshot {
+  id: number
+  server_id: number
+  recorded_at: string
+  tube_status: string
+  accumulated_mas: number
+  usage_percentage_tube: number
+  anode_temp_celsius: number
+  anode_thermal_mhu: number
+  cooling_delay_sec: number
+  gantry_status: string
+  accumulated_revolutions: number
+  usage_percentage_gantry: number
+  rotation_speed_rpm: number
+  emergency_stop_triggered: boolean
+}

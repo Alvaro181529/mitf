@@ -134,15 +134,17 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Persistir los logs parseados en PostgreSQL de forma asíncrona / no bloqueante
+	// Persistir los logs parseados en PostgreSQL evitando duplicados y actualizando auditoría de sincronización
 	if h.logStorage != nil && len(records) > 0 {
 		var sID int64 = 1
 		if serverCfg != nil && serverCfg.ID > 0 {
 			sID = serverCfg.ID
 		}
-		go func(id int64, recs []parser.GELogRecord) {
-			_, _ = h.logStorage.SaveParsedLogs(id, recs)
-		}(sID, records)
+		go func(id int64, recs []parser.GELogRecord, file, rawContent string, linesRead int) {
+			checksum := database.ComputeChecksum(rawContent)
+			newInserted, _ := h.logStorage.SaveParsedLogs(id, recs)
+			_ = h.logStorage.RecordFileSyncStatus(id, file, "", fmt.Sprintf("%d bytes", len(rawContent)), "", checksum, linesRead, len(recs), newInserted)
+		}(sID, records, targetFile, content, lines)
 	}
 
 	// 1. Aplicar filtros en memoria
@@ -338,9 +340,11 @@ func (h *LogHandler) GesysCT99LogHandler(w http.ResponseWriter, r *http.Request)
 		if serverCfg != nil && serverCfg.ID > 0 {
 			sID = serverCfg.ID
 		}
-		go func(id int64, recs []parser.GELogRecord) {
-			_, _ = h.logStorage.SaveParsedLogs(id, recs)
-		}(sID, records)
+		go func(id int64, recs []parser.GELogRecord, rawContent string) {
+			checksum := database.ComputeChecksum(rawContent)
+			newInserted, _ := h.logStorage.SaveParsedLogs(id, recs)
+			_ = h.logStorage.RecordFileSyncStatus(id, GesysCT99LogFile, "", fmt.Sprintf("%d bytes", len(rawContent)), "", checksum, 0, len(recs), newInserted)
+		}(sID, records, content)
 	}
 
 	t := client.GetTarget()
@@ -530,4 +534,40 @@ func (h *LogHandler) StreamLogHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(content))
+}
+
+// SyncStatusHandler expone el historial de sincronización y fechas de actualización de los archivos de log.
+// Endpoint: GET /api/v1/logs/sync-status?server_id=1
+func (h *LogHandler) SyncStatusHandler(w http.ResponseWriter, r *http.Request) {
+	if h.logStorage == nil {
+		sendJSON(w, http.StatusOK, map[string]interface{}{
+			"status":  "success",
+			"message": "Almacenamiento en base de datos no configurado",
+			"data":    []interface{}{},
+		})
+		return
+	}
+
+	var serverID int64 = 0
+	if sIDStr := r.URL.Query().Get("server_id"); sIDStr != "" {
+		if id, err := strconv.ParseInt(sIDStr, 10, 64); err == nil && id > 0 {
+			serverID = id
+		}
+	}
+
+	statusList, err := h.logStorage.GetAllLogFileSyncStatus(serverID)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"status":  "error",
+			"message": fmt.Sprintf("Error consultando estado de sincronización: %v", err),
+		})
+		return
+	}
+
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"status":    "success",
+		"server_id": serverID,
+		"total":     len(statusList),
+		"data":      statusList,
+	})
 }

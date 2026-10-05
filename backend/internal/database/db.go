@@ -220,6 +220,24 @@ func (r *DBRepository) migrate() error {
 		emergency_stop_triggered BOOLEAN DEFAULT false
 	);
 	CREATE INDEX IF NOT EXISTS idx_hw_telemetry_server_date ON hardware_telemetry_snapshots(server_id, recorded_at DESC);
+
+	-- Tabla de auditoría y control de sincronización de archivos de log (evita duplicados y registra fechas)
+	CREATE TABLE IF NOT EXISTS log_file_sync_status (
+		id BIGSERIAL PRIMARY KEY,
+		server_id BIGINT NOT NULL DEFAULT 1,
+		filename VARCHAR(255) NOT NULL,
+		file_path VARCHAR(500) DEFAULT '',
+		file_size VARCHAR(100) DEFAULT '',
+		file_mod_time VARCHAR(100) DEFAULT '',
+		file_checksum VARCHAR(64) DEFAULT '',
+		last_lines_read INTEGER DEFAULT 0,
+		total_records_parsed INTEGER DEFAULT 0,
+		new_records_inserted INTEGER DEFAULT 0,
+		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CONSTRAINT uq_log_file_sync UNIQUE (server_id, filename)
+	);
+	CREATE INDEX IF NOT EXISTS idx_log_file_sync_server ON log_file_sync_status(server_id);
 	`
 	if _, err := tx.Exec(query); err != nil {
 		return err

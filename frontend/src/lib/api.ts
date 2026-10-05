@@ -7,6 +7,8 @@ import {
   SSHTestResponse,
   TubeWarmupResponse,
   JediCanLogsResponse,
+  LogFileSyncStatus,
+  HardwareTelemetrySnapshot,
 } from "@/types"
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
@@ -197,5 +199,34 @@ export async function testSSH(serverId?: number): Promise<SSHTestResponse> {
   const res = await fetch(buildUrl("/api/ssh/test", { server_id: serverId }), {
     cache: "no-store",
   })
+  return res.json()
+}
+
+// 7. Snapshots & Sincronización en Base de Datos
+export async function fetchLogSyncStatus(serverId?: number): Promise<{
+  status: string
+  total: number
+  server_id: number
+  data: LogFileSyncStatus[]
+  message?: string
+}> {
+  const res = await fetch(buildUrl("/api/v1/logs/sync-status", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando estado de sincronización`)
+  return res.json()
+}
+
+export async function fetchHardwareSnapshots(serverId?: number, limit = 100): Promise<{
+  status: string
+  total: number
+  server_id: number
+  data: HardwareTelemetrySnapshot[]
+  message?: string
+}> {
+  const res = await fetch(buildUrl("/api/v1/hardware/snapshots", { server_id: serverId, limit }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando snapshots de hardware`)
   return res.json()
 }

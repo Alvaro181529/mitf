@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   ShieldAlert,
   Database,
+  History,
   RefreshCw,
   X,
 } from "lucide-react"
@@ -64,6 +65,13 @@ export const NAV_ITEMS = [
     shortLabel: "Telemetría",
     icon: Radio,
     description: "jedi_can.log y das_errors.log",
+  },
+  {
+    href: "/snapshots",
+    label: "Snapshots & BD Sync",
+    shortLabel: "Snapshots",
+    icon: History,
+    description: "Auditoría de sincronización y momentos BD",
   },
   {
     href: "/servers",

@@ -49,7 +49,7 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"service":"MITFV2 Multi-Server SSH Linux Log Reader & GE CT99 Parser API","version":"2.4.0","multi_server_supported":true,"query_param":"?server_id=<id>","endpoints":{"health":"/api/health?server_id=1","ssh_test":"/api/ssh/test?server_id=1","configs":"GET,POST /api/v1/configs","active_config":"GET /api/v1/configs/active","config_by_id":"GET,PUT,DELETE /api/v1/configs/:id","activate_config":"POST /api/v1/configs/:id/activate","ls":"/api/ls?server_id=1&path=<subpath>","logs_filtered":"GET /api/logs?server_id=1&severity=<level>&host=<host>&search=<text>&device=<dev>&date=<date>&page=<n>&limit=<n>","hardware_summary":"GET /api/v1/hardware/summary?server_id=1","tube_health":"GET /api/v1/hardware/tube-health?server_id=1","tube_warmup":"GET /api/v1/hardware/tube-warmup?server_id=1&limit=50","gantry_stats":"GET /api/v1/hardware/gantry-stats?server_id=1","interactive_map":"GET /api/v1/hardware/interactive-map?server_id=1","alerts_events":"GET /api/v1/alerts/events?server_id=1&severity=2&tsm_subsystem=1&limit=50","alerts_tsm":"GET /api/v1/alerts/tsm/:subsystem_id?server_id=1","jedi_can":"GET /api/v1/logs/jedi-can?server_id=1","das_errors":"GET /api/v1/logs/das-errors?server_id=1","atrec_tickets":"GET,POST /api/v1/atrec/tickets (?status=OPEN)","atrec_calibration":"PUT /api/v1/atrec/tickets/:id/calibration","atrec_close":"PATCH /api/v1/atrec/tickets/:id/close"}}` + "\n"))
+		w.Write([]byte(`{"service":"MITFV2 Multi-Server SSH Linux Log Reader & GE CT99 Parser API","version":"2.4.0","multi_server_supported":true,"query_param":"?server_id=<id>","endpoints":{"health":"/api/health?server_id=1","ssh_test":"/api/ssh/test?server_id=1","configs":"GET,POST /api/v1/configs","active_config":"GET /api/v1/configs/active","config_by_id":"GET,PUT,DELETE /api/v1/configs/:id","activate_config":"POST /api/v1/configs/:id/activate","ls":"/api/ls?server_id=1&path=<subpath>","logs_filtered":"GET /api/logs?server_id=1&severity=<level>&host=<host>&search=<text>&device=<dev>&date=<date>&page=<n>&limit=<n>","log_sync_status":"GET /api/v1/logs/sync-status?server_id=1","hardware_summary":"GET /api/v1/hardware/summary?server_id=1","hardware_snapshots":"GET /api/v1/hardware/snapshots?server_id=1&limit=100","tube_health":"GET /api/v1/hardware/tube-health?server_id=1","tube_warmup":"GET /api/v1/hardware/tube-warmup?server_id=1&limit=50","gantry_stats":"GET /api/v1/hardware/gantry-stats?server_id=1","interactive_map":"GET /api/v1/hardware/interactive-map?server_id=1","alerts_events":"GET /api/v1/alerts/events?server_id=1&severity=2&tsm_subsystem=1&limit=50","alerts_tsm":"GET /api/v1/alerts/tsm/:subsystem_id?server_id=1","jedi_can":"GET /api/v1/logs/jedi-can?server_id=1","das_errors":"GET /api/v1/logs/das-errors?server_id=1","atrec_tickets":"GET,POST /api/v1/atrec/tickets (?status=OPEN)","atrec_calibration":"PUT /api/v1/atrec/tickets/:id/calibration","atrec_close":"PATCH /api/v1/atrec/tickets/:id/close"}}` + "\n"))
 	})
 
 	mux.HandleFunc("/api/health", logHandler.HealthHandler)
@@ -70,6 +70,8 @@ func main() {
 	mux.HandleFunc("/api/logs/files", logHandler.ListLogsHandler)
 	mux.HandleFunc("/api/logs/read", logHandler.ReadLogHandler)
 	mux.HandleFunc("/api/logs/stream", logHandler.StreamLogHandler)
+	mux.HandleFunc("/api/v1/logs/sync-status", logHandler.SyncStatusHandler)
+	mux.HandleFunc("/api/logs/sync-status", logHandler.SyncStatusHandler)
 
 	// ==============================================================
 	// Endpoints V1: Módulo de Métricas de Hardware (KPIs, soportan ?server_id=X)
@@ -80,6 +82,8 @@ func main() {
 	mux.HandleFunc("/api/hardware/tube-warmup", hardwareHandler.TubeWarmupHandler)
 	mux.HandleFunc("/api/v1/hardware/gantry-stats", hardwareHandler.GantryStatsHandler)
 	mux.HandleFunc("/api/v1/hardware/summary", hardwareHandler.HardwareSummaryHandler)
+	mux.HandleFunc("/api/v1/hardware/snapshots", hardwareHandler.SnapshotsHandler)
+	mux.HandleFunc("/api/hardware/snapshots", hardwareHandler.SnapshotsHandler)
 	mux.HandleFunc("/api/v1/hardware/interactive-map", hardwareHandler.InteractiveMapHandler)
 	mux.HandleFunc("/api/hardware/interactive-map", hardwareHandler.InteractiveMapHandler)
 
@@ -113,12 +117,14 @@ func main() {
 	log.Printf(" API CRUD Configs:     http://localhost%s/api/v1/configs", config.ServerPort)
 	log.Printf(" API Active Config:    http://localhost%s/api/v1/configs/active", config.ServerPort)
 	log.Printf(" API Hardware Summary: http://localhost%s/api/v1/hardware/summary?server_id=1", config.ServerPort)
+	log.Printf(" API Snapshots DB:     http://localhost%s/api/v1/hardware/snapshots?server_id=1", config.ServerPort)
 	log.Printf(" API Tube Warm-up:     http://localhost%s/api/v1/hardware/tube-warmup?server_id=1", config.ServerPort)
 	log.Printf(" API Tube Health:      http://localhost%s/api/v1/hardware/tube-health?server_id=1", config.ServerPort)
 	log.Printf(" API Gantry Stats:     http://localhost%s/api/v1/hardware/gantry-stats?server_id=1", config.ServerPort)
 	log.Printf(" API TSM Alerts:       http://localhost%s/api/v1/alerts/events?server_id=1&severity=2", config.ServerPort)
 	log.Printf(" API ATREC Tickets:    http://localhost%s/api/v1/atrec/tickets", config.ServerPort)
 	log.Printf(" API Logs (Filtros):   http://localhost%s/api/logs?server_id=1&severity=3", config.ServerPort)
+	log.Printf(" API Log Sync Status:  http://localhost%s/api/v1/logs/sync-status?server_id=1", config.ServerPort)
 	log.Printf(" Servidor Linux Base:  %s@%s:%d", config.SSHUser, config.SSHHost, config.SSHPort)
 	log.Printf("==========================================================")
 
