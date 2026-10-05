@@ -41,8 +41,10 @@ func NewHardwareHandler(client *sshclient.SSHClient, repo *database.DBRepository
 	}
 }
 
-// getClientForRequest determina el cliente SSH y metadatos a usar según el parámetro ?server_id.
+// getClientForRequest determina el cliente SSH y metadatos a usar según el parámetro ?server_id o ?mode.
 func (h *HardwareHandler) getClientForRequest(r *http.Request) (*sshclient.SSHClient, *database.ServerConfig, error) {
+	modeOverride := r.URL.Query().Get("mode")
+
 	if sIDStr := r.URL.Query().Get("server_id"); sIDStr != "" && h.repo != nil {
 		sID, err := strconv.ParseInt(sIDStr, 10, 64)
 		if err != nil || sID <= 0 {
@@ -52,6 +54,10 @@ func (h *HardwareHandler) getClientForRequest(r *http.Request) (*sshclient.SSHCl
 		if err != nil {
 			return nil, nil, fmt.Errorf("servidor con ID %d no encontrado: %w", sID, err)
 		}
+		sshMode := cfg.SSHMode
+		if modeOverride != "" {
+			sshMode = modeOverride
+		}
 		target := sshclient.ServerTarget{
 			SSHHost:          cfg.SSHHost,
 			SSHPort:          cfg.SSHPort,
@@ -59,9 +65,16 @@ func (h *HardwareHandler) getClientForRequest(r *http.Request) (*sshclient.SSHCl
 			SSHPassword:      cfg.SSHPassword,
 			SSHKeyPath:       cfg.SSHKeyPath,
 			SSHKeyPassphrase: cfg.SSHKeyPassphrase,
+			SSHMode:          sshMode,
 			RemoteLogPath:    cfg.RemoteLogPath,
 		}
 		return sshclient.NewSSHClientForTarget(target), cfg, nil
+	}
+
+	if modeOverride != "" && h.client != nil {
+		target := h.client.GetTarget()
+		target.SSHMode = modeOverride
+		return sshclient.NewSSHClientForTarget(target), nil, nil
 	}
 
 	return h.client, nil, nil

@@ -117,6 +117,14 @@ export function TopNavbar() {
           >
             {statusStyles.badgeText}
           </span>
+          {currentConfig?.ssh_mode === "legacy" && (
+            <span
+              className="text-[9px] px-1.5 py-0.5 rounded border border-amber-800 bg-amber-950/80 text-amber-300 hidden md:inline-block font-sans font-semibold"
+              title="Protocolos SSH antiguos CT99 activos"
+            >
+              LEGACY
+            </span>
+          )}
           <Server className="w-3.5 h-3.5 text-slate-500 ml-1" />
         </Link>
       </div>

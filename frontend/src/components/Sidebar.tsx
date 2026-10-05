@@ -248,6 +248,14 @@ export function Sidebar() {
                     >
                       {statusStyles.badgeText}
                     </span>
+                    {currentConfig?.ssh_mode === "legacy" && (
+                      <span
+                        className="text-[8px] px-1 py-0.2 rounded border border-amber-800/80 bg-amber-950/80 text-amber-300 font-mono font-semibold shrink-0"
+                        title="Protocolos SSH antiguos CT99 activos"
+                      >
+                        LEGACY
+                      </span>
+                    )}
                   </div>
                 </div>
               )}

@@ -24,6 +24,7 @@ type ServerTarget struct {
 	SSHKeyPath       string
 	SSHKeyPassphrase string
 	RemoteLogPath    string
+	SSHMode          string // "standard" o "legacy" para protocolos antiguos
 }
 
 // LogFileInfo representa la metadata básica de un archivo de log remoto.
@@ -57,16 +58,45 @@ type DirectoryListing struct {
 // SSHClient gestiona la conectividad SSH con el servidor Linux remoto.
 type SSHClient struct {
 	target *ServerTarget
+	mode   string // "standard" o "legacy"
 }
 
 // NewSSHClient crea una nueva instancia del cliente SSH utilizando la configuración global en config.
 func NewSSHClient() *SSHClient {
-	return &SSHClient{target: nil}
+	return &SSHClient{target: nil, mode: config.SSHMode}
 }
 
 // NewSSHClientForTarget crea una instancia del cliente SSH apuntando a un servidor específico.
 func NewSSHClientForTarget(target ServerTarget) *SSHClient {
-	return &SSHClient{target: &target}
+	m := target.SSHMode
+	if m == "" {
+		m = config.SSHMode
+	}
+	return &SSHClient{target: &target, mode: m}
+}
+
+// SetMode define el modo de conexión SSH ("standard" o "legacy").
+func (c *SSHClient) SetMode(mode string) {
+	if c != nil {
+		c.mode = mode
+		if c.target != nil {
+			c.target.SSHMode = mode
+		}
+	}
+}
+
+// GetMode retorna el modo actual de conexión ("standard" o "legacy").
+func (c *SSHClient) GetMode() string {
+	if c != nil && c.mode != "" {
+		return c.mode
+	}
+	if c != nil && c.target != nil && c.target.SSHMode != "" {
+		return c.target.SSHMode
+	}
+	if config.SSHMode != "" {
+		return config.SSHMode
+	}
+	return "standard"
 }
 
 // GetTarget retorna los parámetros de conexión efectivos del cliente.
@@ -82,6 +112,7 @@ func (c *SSHClient) GetTarget() ServerTarget {
 		SSHKeyPath:       config.SSHKeyPath,
 		SSHKeyPassphrase: config.SSHKeyPassphrase,
 		RemoteLogPath:    config.RemoteLogPath,
+		SSHMode:          config.SSHMode,
 	}
 }
 
@@ -121,6 +152,40 @@ func (c *SSHClient) getAuthMethods() ([]ssh.AuthMethod, error) {
 	return authMethods, nil
 }
 
+// buildLegacyConfig genera la configuración SSH optimizada para tomógrafos antiguos y servidores con protocolos legacy.
+func buildLegacyConfig(user string, authMethods []ssh.AuthMethod) *ssh.ClientConfig {
+	return &ssh.ClientConfig{
+		User:            user,
+		Auth:            authMethods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		Timeout:         10 * time.Second,
+		HostKeyAlgorithms: []string{
+			ssh.KeyAlgoRSA,
+		},
+		Config: ssh.Config{
+			KeyExchanges: []string{
+				"diffie-hellman-group-exchange-sha256",
+				"diffie-hellman-group-exchange-sha1",
+				"diffie-hellman-group14-sha1",
+				"diffie-hellman-group1-sha1",
+			},
+			Ciphers: []string{
+				"aes128-cbc",
+				"3des-cbc",
+				"blowfish-cbc",
+				"aes128-ctr",
+				"aes192-ctr",
+				"aes256-ctr",
+			},
+			MACs: []string{
+				"hmac-sha1",
+				"hmac-md5",
+				"hmac-ripemd160",
+			},
+		},
+	}
+}
+
 // connect establece una nueva conexión con el servidor Linux.
 func (c *SSHClient) connect() (*ssh.Client, error) {
 	t := c.GetTarget()
@@ -129,11 +194,39 @@ func (c *SSHClient) connect() (*ssh.Client, error) {
 		return nil, err
 	}
 
-	clientConfig := &ssh.ClientConfig{
+	sshConfig := &ssh.ClientConfig{
 		User:            t.SSHUser,
 		Auth:            authMethods,
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
+	}
+
+	mode := c.GetMode()
+	if c.mode == "legacy" || mode == "legacy" || strings.ToLower(mode) == "legacy" {
+		sshConfig.HostKeyAlgorithms = []string{
+			ssh.KeyAlgoRSA,
+		}
+		sshConfig.Config = ssh.Config{
+			KeyExchanges: []string{
+				"diffie-hellman-group-exchange-sha256",
+				"diffie-hellman-group-exchange-sha1",
+				"diffie-hellman-group14-sha1",
+				"diffie-hellman-group1-sha1",
+			},
+			Ciphers: []string{
+				"aes128-cbc",
+				"3des-cbc",
+				"blowfish-cbc",
+				"aes128-ctr",
+				"aes192-ctr",
+				"aes256-ctr",
+			},
+			MACs: []string{
+				"hmac-sha1",
+				"hmac-md5",
+				"hmac-ripemd160",
+			},
+		}
 	}
 
 	port := t.SSHPort
@@ -141,8 +234,17 @@ func (c *SSHClient) connect() (*ssh.Client, error) {
 		port = 22
 	}
 	addr := fmt.Sprintf("%s:%d", t.SSHHost, port)
-	client, err := ssh.Dial("tcp", addr, clientConfig)
+	client, err := ssh.Dial("tcp", addr, sshConfig)
 	if err != nil {
+		// Fallback automático: si estamos en modo estándar pero falla por incompatibilidad criptográfica con tomógrafo antiguo,
+		// reintentar automáticamente con la capa legacy.
+		if mode != "legacy" {
+			legacyConfig := buildLegacyConfig(t.SSHUser, authMethods)
+			if legClient, legErr := ssh.Dial("tcp", addr, legacyConfig); legErr == nil {
+				c.SetMode("legacy")
+				return legClient, nil
+			}
+		}
 		return nil, fmt.Errorf("no se pudo conectar a %s: %w", addr, err)
 	}
 
@@ -305,26 +407,24 @@ func (c *SSHClient) ListLogFiles() ([]LogFileInfo, error) {
 	return files, nil
 }
 
-// ReadLogFile lee las últimas N líneas (o todo si lines <= 0) de un archivo específico en la ruta remota.
+// ReadLogFile lee las últimas N líneas de un archivo remoto utilizando 'tail -n'.
 func (c *SSHClient) ReadLogFile(filename string, lines int) (string, error) {
-	fullPath, err := c.sanitizeFilename(filename)
+	targetPath, err := c.sanitizeFilename(filename)
 	if err != nil {
 		return "", err
 	}
 
-	var cmd string
-	if lines > 0 {
-		cmd = fmt.Sprintf(`tail -n %d "%s"`, lines, fullPath)
-	} else {
-		cmd = fmt.Sprintf(`cat "%s"`, fullPath)
+	if lines <= 0 {
+		lines = 500
 	}
 
+	cmd := fmt.Sprintf(`tail -n %d "%s"`, lines, targetPath)
 	return c.ExecuteCommand(cmd)
 }
 
-// StreamLogFile ejecuta un `tail -f` en el archivo de log remoto y envía las líneas por un canal hasta que el contexto se cancele.
-func (c *SSHClient) StreamLogFile(ctx context.Context, filename string, lines int, lineChan chan<- string) error {
-	fullPath, err := c.sanitizeFilename(filename)
+// StreamLogFile ejecuta 'tail -f' en el archivo remoto y envía las líneas nuevas por el canal.
+func (c *SSHClient) StreamLogFile(ctx context.Context, filename string, outputChan chan<- string) error {
+	targetPath, err := c.sanitizeFilename(filename)
 	if err != nil {
 		return err
 	}
@@ -337,42 +437,51 @@ func (c *SSHClient) StreamLogFile(ctx context.Context, filename string, lines in
 
 	session, err := client.NewSession()
 	if err != nil {
-		return fmt.Errorf("error al crear sesión SSH: %w", err)
+		return fmt.Errorf("error al abrir sesión SSH: %w", err)
 	}
 	defer session.Close()
 
 	stdout, err := session.StdoutPipe()
 	if err != nil {
-		return fmt.Errorf("error al obtener stdout pipe: %w", err)
+		return fmt.Errorf("error conectando stdout pipe: %w", err)
 	}
 
-	if lines <= 0 {
-		lines = 50
-	}
-	cmd := fmt.Sprintf(`tail -n %d -f "%s"`, lines, fullPath)
-
+	cmd := fmt.Sprintf(`tail -n 100 -f "%s"`, targetPath)
 	if err := session.Start(cmd); err != nil {
-		return fmt.Errorf("error al iniciar tail -f: %w", err)
+		return fmt.Errorf("error iniciando comando '%s': %w", cmd, err)
 	}
-
-	go func() {
-		<-ctx.Done()
-		session.Close()
-	}()
 
 	reader := bufio.NewReader(stdout)
-	for {
-		line, err := reader.ReadString('\n')
-		if len(line) > 0 {
-			lineChan <- strings.TrimRight(line, "\r\n")
-		}
-		if err != nil {
-			if err == io.EOF || ctx.Err() != nil {
-				break
-			}
-			return err
-		}
-	}
+	done := make(chan error, 1)
 
-	return nil
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			default:
+				line, err := reader.ReadString('\n')
+				if len(line) > 0 {
+					outputChan <- line
+				}
+				if err != nil {
+					if err != io.EOF {
+						done <- err
+					} else {
+						done <- nil
+					}
+					return
+				}
+			}
+		}
+	}()
+
+	select {
+	case <-ctx.Done():
+		_ = session.Signal(ssh.SIGTERM)
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
 }

@@ -7,6 +7,7 @@ export interface ServerInfo {
   id?: number
   name?: string
   is_active?: boolean
+  ssh_mode?: "standard" | "legacy" | string
 }
 
 export interface TubeHealthData {
@@ -225,6 +226,7 @@ export interface SSHTestResponse {
     ssh_host?: string
     ssh_port?: number
     ssh_user?: string
+    ssh_mode?: string
     server_id?: number
     server_name?: string
   }
@@ -245,6 +247,7 @@ export interface ServerConfig {
   ssh_password?: string
   ssh_key_path?: string
   ssh_key_passphrase?: string
+  ssh_mode?: "standard" | "legacy" | string
   remote_log_path: string
   server_port?: string
   is_active: boolean

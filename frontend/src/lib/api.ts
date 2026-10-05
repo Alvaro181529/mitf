@@ -195,8 +195,8 @@ export async function activateServerConfig(id: number): Promise<{ message: strin
   return res.json()
 }
 
-export async function testSSH(serverId?: number): Promise<SSHTestResponse> {
-  const res = await fetch(buildUrl("/api/ssh/test", { server_id: serverId }), {
+export async function testSSH(serverId?: number, mode?: string): Promise<SSHTestResponse> {
+  const res = await fetch(buildUrl("/api/ssh/test", { server_id: serverId, mode }), {
     cache: "no-store",
   })
   return res.json()

@@ -24,6 +24,7 @@ import {
   RefreshCw,
   HardDrive,
   Key,
+  ShieldAlert,
 } from "lucide-react"
 
 interface ServerManagerProps {
@@ -50,6 +51,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
   const [user, setUser] = useState("server")
   const [password, setPassword] = useState("")
   const [remoteLogPath, setRemoteLogPath] = useState("/home/server/log")
+  const [sshMode, setSshMode] = useState<"standard" | "legacy">("standard")
 
   const loadServers = async () => {
     try {
@@ -80,12 +82,14 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
         ssh_user: user,
         ssh_password: password,
         remote_log_path: remoteLogPath,
+        ssh_mode: sshMode,
       })
       setServerStatus("saved_db")
       setModalOpen(false)
       setName("")
       setHost("")
       setPassword("")
+      setSshMode("standard")
       loadServers()
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Error guardando servidor")
@@ -120,9 +124,10 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
       const serverUser = res.data?.ssh_user || "server"
       const serverHost = res.data?.ssh_host || "192.168.122.79"
       const serverPort = res.data?.ssh_port || 22
+      const serverMode = res.data?.ssh_mode || "standard"
       const unameOutput = res.data?.server_info || res.raw_output
 
-      const banner = `✓ Conexión SSH exitosa con ${serverUser}@${serverHost}:${serverPort}`
+      const banner = `✓ Conexión SSH exitosa [Capa: ${serverMode.toUpperCase()}] con ${serverUser}@${serverHost}:${serverPort}`
       const detail = unameOutput ? `\n\n[Diagnóstico de Linux Remoto / Uname]\n${unameOutput}` : ""
 
       setTestOutput(res.message ? `${res.message}${detail}` : `${banner}${detail}`)
@@ -144,7 +149,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
             Administrador de Servidores SSH y Tomógrafos
           </h2>
           <p className="text-sm text-slate-400 mt-1">
-            Gestión dinámica multi-host para conectar y auditar múltiples equipos en red clínica
+            Gestión dinámica multi-host con soporte de protocolos SSH modernos y legacy (GE CT99)
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -197,6 +202,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
           {servers.map((s) => {
             const isCurrentlySelected = currentServerId === s.id
             const isActiveInDB = s.is_active
+            const isLegacy = s.ssh_mode === "legacy"
 
             return (
               <Card
@@ -235,7 +241,20 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
                 </CardHeader>
 
                 <CardContent className="space-y-3">
-                  <div className="text-xs space-y-1 text-slate-400 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/60">
+                  <div className="text-xs space-y-1.5 text-slate-400 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/60">
+                    <div className="flex justify-between items-center">
+                      <span className="text-slate-400">Capa SSH:</span>
+                      {isLegacy ? (
+                        <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 bg-amber-950/70 border border-amber-800/80 px-1.5 py-0.5 rounded">
+                          <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                          LEGACY (CT99)
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono text-slate-400 bg-slate-900 px-1.5 py-0.5 rounded border border-slate-800">
+                          STANDARD
+                        </span>
+                      )}
+                    </div>
                     <div className="flex justify-between">
                       <span className="text-slate-400">Ruta de Logs:</span>
                       <span className="font-mono text-slate-300 truncate max-w-[180px]" title={s.remote_log_path}>
@@ -356,6 +375,52 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
+          </div>
+
+          {/* Selector de Capa SSH: Standard vs Legacy CT99 */}
+          <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+            <label className="text-xs font-semibold text-slate-300 block">
+              Capa de Protocolos SSH
+            </label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSshMode("standard")}
+                className={`p-2.5 rounded-lg border text-left transition-all ${
+                  sshMode === "standard"
+                    ? "border-blue-500 bg-blue-950/40 text-blue-200"
+                    : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700"
+                }`}
+              >
+                <div className="text-xs font-medium">Estándar (Moderno)</div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  OpenSSH actual (Ed25519, ECDSA, ChaCha20, AES-GCM)
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSshMode("legacy")}
+                className={`p-2.5 rounded-lg border text-left transition-all ${
+                  sshMode === "legacy"
+                    ? "border-amber-500 bg-amber-950/40 text-amber-200"
+                    : "border-slate-800 bg-slate-900/50 text-slate-400 hover:border-slate-700"
+                }`}
+              >
+                <div className="text-xs font-medium flex items-center gap-1.5">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  Legacy (GE CT99)
+                </div>
+                <div className="text-[10px] text-slate-400 mt-0.5">
+                  ssh-rsa, DH group1/14, 3DES, Blowfish, AES-CBC, HMAC-SHA1
+                </div>
+              </button>
+            </div>
+            {sshMode === "legacy" && (
+              <p className="text-[10px] text-amber-400/90 bg-amber-950/30 p-2 rounded border border-amber-900/40">
+                ⚠️ <strong>Capa Legacy activada:</strong> Se habilita compatibilidad con cifrados e intercambio de llaves antiguos para tomógrafos GE CT99 (diffie-hellman-group1/14-sha1, aes128-cbc, 3des-cbc, blowfish-cbc, hmac-sha1, hmac-md5, etc.).
+              </p>
+            )}
           </div>
 
           <div>

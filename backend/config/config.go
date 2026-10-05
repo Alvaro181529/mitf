@@ -37,6 +37,9 @@ var (
 	// RemoteLogPath: Ruta específica en el servidor Linux donde se ubican los archivos de logs
 	RemoteLogPath string = "/var/log"
 
+	// SSHMode: Modo de compatibilidad SSH ("standard" o "legacy" para protocolos antiguos como CT99)
+	SSHMode string = "standard"
+
 	// ServerPort: Puerto HTTP en el que correrá este backend en Go
 	ServerPort string = ":8080"
 
@@ -92,6 +95,9 @@ func LoadConfig() {
 	if val := os.Getenv("REMOTE_LOG_PATH"); val != "" {
 		RemoteLogPath = val
 	}
+	if val := os.Getenv("SSH_MODE"); val != "" {
+		SSHMode = val
+	}
 	if val := os.Getenv("SERVER_PORT"); val != "" {
 		ServerPort = val
 	}
@@ -118,7 +124,7 @@ func LoadConfig() {
 		DBSSLMode = val
 	}
 
-	log.Printf("[CONFIG] Servidor SSH configurado: %s@%s:%d | Ruta remota de logs: %s", SSHUser, SSHHost, SSHPort, RemoteLogPath)
+	log.Printf("[CONFIG] Servidor SSH configurado: %s@%s:%d (Modo: %s) | Ruta remota de logs: %s", SSHUser, SSHHost, SSHPort, SSHMode, RemoteLogPath)
 	log.Printf("[CONFIG] Base de datos PostgreSQL: %s@%s:%d/%s (sslmode=%s)", DBUser, DBHost, DBPort, DBName, DBSSLMode)
 }
 
@@ -134,7 +140,7 @@ func GetDSN() string {
 }
 
 // UpdateSSHConfig actualiza dinámicamente las variables de configuración SSH en memoria.
-func UpdateSSHConfig(host string, port int, user, password, keyPath, keyPass, remotePath string) {
+func UpdateSSHConfig(host string, port int, user, password, keyPath, keyPass, remotePath, mode string) {
 	configMu.Lock()
 	defer configMu.Unlock()
 
@@ -153,6 +159,9 @@ func UpdateSSHConfig(host string, port int, user, password, keyPath, keyPass, re
 	if remotePath != "" {
 		RemoteLogPath = remotePath
 	}
+	if mode != "" {
+		SSHMode = mode
+	}
 
-	log.Printf("[CONFIG] Configuración SSH actualizada en tiempo real: %s@%s:%d | Ruta: %s", SSHUser, SSHHost, SSHPort, RemoteLogPath)
+	log.Printf("[CONFIG] Configuración SSH actualizada en tiempo real: %s@%s:%d (Modo: %s) | Ruta: %s", SSHUser, SSHHost, SSHPort, SSHMode, RemoteLogPath)
 }
