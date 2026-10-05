@@ -16,6 +16,9 @@ import {
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
+  ShieldAlert,
+  Database,
+  RefreshCw,
   X,
 } from "lucide-react"
 
@@ -77,6 +80,10 @@ export function Sidebar() {
     selectedServerId,
     serverList,
     activeServer,
+    serverStatus,
+    setServerStatus,
+    checkServerConnection,
+    isCheckingConnection,
     sidebarCollapsed,
     setSidebarCollapsed,
     mobileMenuOpen,
@@ -90,7 +97,71 @@ export function Sidebar() {
 
   const serverDisplayText = currentConfig
     ? `${currentConfig.ssh_host}:${currentConfig.ssh_port}`
-    : ""
+    : "Sin Host"
+
+  // Determinar estilos visuales tricromáticos:
+  // Verde: Si hay conexión SSH activa (connected)
+  // Rojo: Si no hay conexión / offline (disconnected)
+  // Azul: Si está guardado en la base de datos PostgreSQL (saved_db)
+  const isSavedInDB = Boolean(currentConfig?.id && currentConfig.id > 0)
+  const effectiveStatus =
+    serverStatus === "saved_db" && !isSavedInDB ? "disconnected" : serverStatus
+
+  const getStatusStyles = () => {
+    switch (effectiveStatus) {
+      case "connected":
+        return {
+          label: "Conexión Activa",
+          badgeText: "ONLINE",
+          pingColor: "bg-emerald-400",
+          dotColor: "bg-emerald-500",
+          textColor: "text-emerald-400",
+          containerBorder: "border-emerald-800/60 hover:border-emerald-700/80",
+          badgeBg: "bg-emerald-950/80 text-emerald-300 border-emerald-800/60",
+          icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-400 shrink-0" />,
+        }
+      case "disconnected":
+        return {
+          label: "Sin Conexión",
+          badgeText: "OFFLINE",
+          pingColor: "bg-rose-400",
+          dotColor: "bg-rose-500",
+          textColor: "text-rose-400",
+          containerBorder: "border-rose-900/60 hover:border-rose-800/80",
+          badgeBg: "bg-rose-950/80 text-rose-300 border-rose-900/60",
+          icon: <ShieldAlert className="h-3.5 w-3.5 text-rose-400 shrink-0" />,
+        }
+      case "saved_db":
+      default:
+        return {
+          label: "Guardado en Base de Datos",
+          badgeText: "EN BD",
+          pingColor: "bg-blue-400",
+          dotColor: "bg-blue-500",
+          textColor: "text-blue-400",
+          containerBorder: "border-blue-900/60 hover:border-blue-800/80",
+          badgeBg: "bg-blue-950/80 text-blue-300 border-blue-900/60",
+          icon: <Database className="h-3.5 w-3.5 text-blue-400 shrink-0" />,
+        }
+    }
+  }
+
+  const statusStyles = getStatusStyles()
+
+  const handleTestConnection = async (e: React.MouseEvent) => {
+    e.stopPropagation()
+    if (isCheckingConnection) return
+    await checkServerConnection(currentConfig?.id)
+  }
+
+  const handleBadgeClick = () => {
+    // Si ya está desconectado y guardado en BD, permitir alternar a vista BD
+    if (effectiveStatus === "disconnected" && isSavedInDB) {
+      setServerStatus("saved_db")
+    } else {
+      checkServerConnection(currentConfig?.id)
+    }
+  }
 
   return (
     <>
@@ -138,29 +209,58 @@ export function Sidebar() {
         {/* Server Status Badge */}
         <div className="p-3 border-b border-slate-900">
           <div
-            className={`flex items-center gap-2 p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 ${
-              sidebarCollapsed ? "justify-center" : "justify-between"
-            }`}
-            title={`Servidor Activo: ${serverDisplayText}`}
+            onClick={handleBadgeClick}
+            className={`flex items-center gap-2 p-2 rounded-lg bg-slate-900/80 border transition-all cursor-pointer ${
+              statusStyles.containerBorder
+            } ${sidebarCollapsed ? "justify-center" : "justify-between"}`}
+            title={`Servidor: ${serverDisplayText} • Estado: ${statusStyles.label} (Clic para verificar conexión SSH)`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="relative flex h-2 w-2 shrink-0">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                <span
+                  className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${statusStyles.pingColor}`}
+                />
+                <span
+                  className={`relative inline-flex rounded-full h-2 w-2 ${statusStyles.dotColor}`}
+                />
               </span>
               {!sidebarCollapsed && (
                 <div className="flex flex-col min-w-0">
-                  <span className="text-[11px] font-mono text-emerald-400 font-semibold truncate">
+                  <span
+                    className={`text-[11px] font-mono font-semibold truncate ${statusStyles.textColor}`}
+                  >
                     {serverDisplayText}
                   </span>
-                  <span className="text-[9px] text-slate-400 truncate">
-                    {currentConfig?.name || "Tomógrafo Principal"}
-                  </span>
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[9px] text-slate-400 truncate">
+                      {currentConfig?.name || "Tomógrafo Principal"}
+                    </span>
+                    <span
+                      className={`text-[8px] px-1 py-0.2 rounded border font-semibold shrink-0 ${statusStyles.badgeBg}`}
+                    >
+                      {statusStyles.badgeText}
+                    </span>
+                  </div>
                 </div>
               )}
             </div>
             {!sidebarCollapsed && (
-              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400/80 shrink-0" />
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleTestConnection}
+                  disabled={isCheckingConnection}
+                  title="Verificar conexión SSH ahora"
+                  className="p-1 rounded text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors"
+                >
+                  <RefreshCw
+                    className={`h-3 w-3 ${
+                      isCheckingConnection ? "animate-spin text-blue-400" : ""
+                    }`}
+                  />
+                </button>
+                {statusStyles.icon}
+              </div>
             )}
           </div>
         </div>

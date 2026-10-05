@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react"
 import { ServerConfig, SSHTestResponse } from "@/types"
+import { useApp } from "@/context/AppContext"
 import {
   fetchServerConfigs,
   createServerConfig,
@@ -31,6 +32,7 @@ interface ServerManagerProps {
 }
 
 export function ServerManager({ currentServerId, onServerSelected }: ServerManagerProps) {
+  const { setServerStatus } = useApp()
   const [servers, setServers] = useState<ServerConfig[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -79,6 +81,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
         ssh_password: password,
         remote_log_path: remoteLogPath,
       })
+      setServerStatus("saved_db")
       setModalOpen(false)
       setName("")
       setHost("")
@@ -95,6 +98,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
     try {
       await activateServerConfig(id)
       onServerSelected(id)
+      setServerStatus("saved_db")
       loadServers()
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "Error activando servidor")
@@ -106,7 +110,13 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
       setTestingSSH(true)
       setTestOutput(null)
       const res: SSHTestResponse = await testSSH(id)
-      
+
+      if (res.success) {
+        setServerStatus("connected")
+      } else {
+        setServerStatus("disconnected")
+      }
+
       const serverUser = res.data?.ssh_user || "server"
       const serverHost = res.data?.ssh_host || "192.168.122.79"
       const serverPort = res.data?.ssh_port || 22
@@ -117,6 +127,7 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
 
       setTestOutput(res.message ? `${res.message}${detail}` : `${banner}${detail}`)
     } catch (err: unknown) {
+      setServerStatus("disconnected")
       setTestOutput(err instanceof Error ? err.message : "Fallo en conexión SSH")
     } finally {
       setTestingSSH(false)
@@ -218,50 +229,62 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
                       </Badge>
                     )}
                   </div>
-                  <CardDescription className="font-mono text-xs text-slate-400">
+                  <CardDescription className="text-xs font-mono text-slate-400">
                     {s.ssh_user}@{s.ssh_host}:{s.ssh_port}
                   </CardDescription>
                 </CardHeader>
 
-                <CardContent className="space-y-4">
-                  <div className="text-xs space-y-1 font-mono text-slate-300 bg-slate-950/60 p-2.5 rounded border border-slate-800/60">
-                    <div className="truncate">
-                      <span className="text-slate-500">Ruta Logs:</span> {s.remote_log_path}
+                <CardContent className="space-y-3">
+                  <div className="text-xs space-y-1 text-slate-400 bg-slate-950/60 p-2.5 rounded-lg border border-slate-800/60">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Ruta de Logs:</span>
+                      <span className="font-mono text-slate-300 truncate max-w-[180px]" title={s.remote_log_path}>
+                        {s.remote_log_path}
+                      </span>
                     </div>
-                    <div>
-                      <span className="text-slate-500">Autenticación:</span>{" "}
-                      {s.ssh_password ? "Contraseña" : s.ssh_key_path ? "Llave SSH" : "Por defecto"}
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Autenticación:</span>
+                      <span className="flex items-center gap-1 text-slate-300">
+                        {s.ssh_password ? <Key className="w-3 h-3 text-amber-400" /> : null}
+                        {s.ssh_password ? "Password" : "SSH Key"}
+                      </span>
                     </div>
-                    <div className="text-slate-500 text-[10px]">
-                      Registrado: {formatDate(s.created_at)}
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Registrado en BD:</span>
+                      <span className="text-slate-400">{formatDate(s.created_at)}</span>
                     </div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800">
-                    {!isActiveInDB && (
-                      <Button
-                        size="sm"
-                        variant="default"
-                        onClick={() => handleActivate(s.id)}
-                        className="text-xs gap-1 flex-1 bg-emerald-600 hover:bg-emerald-700"
-                      >
-                        <Zap className="w-3.5 h-3.5" /> Activar
-                      </Button>
-                    )}
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800">
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={testingSSH}
                       onClick={() => handleTestSSH(s.id)}
-                      className="text-xs gap-1 flex-1"
+                      disabled={testingSSH}
+                      className="text-xs px-2.5 gap-1 hover:text-emerald-400 hover:border-emerald-800"
                     >
-                      <Terminal className="w-3.5 h-3.5" /> Probar SSH
+                      <Zap className={`w-3.5 h-3.5 ${testingSSH ? "animate-spin" : ""}`} />
+                      Probar SSH
                     </Button>
+
+                    {!isActiveInDB && (
+                      <Button
+                        size="sm"
+                        onClick={() => handleActivate(s.id)}
+                        className="text-xs px-2.5 gap-1 bg-emerald-600 hover:bg-emerald-500 text-white"
+                      >
+                        Activar Global
+                      </Button>
+                    )}
+
                     {!isActiveInDB && !isCurrentlySelected && (
                       <Button
                         size="sm"
                         variant="ghost"
-                        onClick={() => onServerSelected(s.id)}
+                        onClick={() => {
+                          onServerSelected(s.id)
+                          setServerStatus("saved_db")
+                        }}
                         className="text-xs px-2 text-blue-400 hover:text-blue-300"
                       >
                         Auditar

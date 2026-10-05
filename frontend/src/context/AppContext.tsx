@@ -3,13 +3,19 @@
 import React, { createContext, useContext, useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
 import { ATRECInitialData, ServerConfig } from "@/types"
-import { fetchActiveServerConfig, fetchServerConfigs } from "@/lib/api"
+import { fetchActiveServerConfig, fetchServerConfigs, testSSH } from "@/lib/api"
+
+export type ServerConnectionStatus = "connected" | "disconnected" | "saved_db"
 
 interface AppContextType {
   selectedServerId: number | undefined
   setSelectedServerId: (id?: number) => void
   serverList: ServerConfig[]
   activeServer: ServerConfig | null
+  serverStatus: ServerConnectionStatus
+  setServerStatus: (status: ServerConnectionStatus) => void
+  checkServerConnection: (serverId?: number) => Promise<ServerConnectionStatus>
+  isCheckingConnection: boolean
   loadServerInfo: () => Promise<void>
   pendingATRECData: ATRECInitialData | null
   setPendingATRECData: (data: ATRECInitialData | null) => void
@@ -27,6 +33,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [selectedServerId, setSelectedServerId] = useState<number | undefined>(undefined)
   const [serverList, setServerList] = useState<ServerConfig[]>([])
   const [activeServer, setActiveServer] = useState<ServerConfig | null>(null)
+  const [serverStatus, setServerStatus] = useState<ServerConnectionStatus>("saved_db")
+  const [isCheckingConnection, setIsCheckingConnection] = useState(false)
   const [pendingATRECData, setPendingATRECData] = useState<ATRECInitialData | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -39,12 +47,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ])
       if (activeRes?.data) {
         setActiveServer(activeRes.data)
+        if (activeRes.data.id) {
+          // El servidor está guardado en la base de datos PostgreSQL
+          setServerStatus("saved_db")
+        }
       }
       if (listRes?.data) {
         setServerList(listRes.data)
       }
     } catch {
       // Ignorar fallback temporal
+    }
+  }
+
+  const checkServerConnection = async (serverId?: number): Promise<ServerConnectionStatus> => {
+    setIsCheckingConnection(true)
+    try {
+      const res = await testSSH(serverId)
+      if (res && res.success) {
+        setServerStatus("connected")
+        return "connected"
+      } else {
+        setServerStatus("disconnected")
+        return "disconnected"
+      }
+    } catch {
+      setServerStatus("disconnected")
+      return "disconnected"
+    } finally {
+      setIsCheckingConnection(false)
+    }
+  }
+
+  const handleSetSelectedServerId = (id?: number) => {
+    setSelectedServerId(id)
+    const found = id ? serverList.find((s) => s.id === id) : activeServer
+    if (found?.id) {
+      setServerStatus("saved_db")
     }
   }
 
@@ -61,9 +100,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     <AppContext.Provider
       value={{
         selectedServerId,
-        setSelectedServerId,
+        setSelectedServerId: handleSetSelectedServerId,
         serverList,
         activeServer,
+        serverStatus,
+        setServerStatus,
+        checkServerConnection,
+        isCheckingConnection,
         loadServerInfo,
         pendingATRECData,
         setPendingATRECData,
