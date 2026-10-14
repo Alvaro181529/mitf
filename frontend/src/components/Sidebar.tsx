@@ -300,7 +300,7 @@ export function Sidebar() {
               const isActive =
                 item.href === "/"
                   ? pathname === "/" || pathname === "/hardware"
-                  : pathname === item.href || (item.href.includes("?") && pathname === item.href.split("?")[0])
+                  : pathname === item.href
 
               const activeColorClass =
                 effectiveModality === "MRI"

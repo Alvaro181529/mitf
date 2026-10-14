@@ -1,13 +1,13 @@
 "use client"
 
 import React, { Suspense } from "react"
-import { MRIDashboard } from "@/components/MRIDashboard"
+import { MRIOverviewView } from "@/components/mri/MRIOverviewView"
 import { useApp } from "@/context/AppContext"
 import { RefreshCw } from "lucide-react"
 
-function MRIPageContent() {
+function MRIOverviewPageContent() {
   const { selectedServerId } = useApp()
-  return <MRIDashboard serverId={selectedServerId} />
+  return <MRIOverviewView serverId={selectedServerId} />
 }
 
 export default function MRIPage() {
@@ -17,12 +17,12 @@ export default function MRIPage() {
         <div className="flex items-center justify-center min-h-[400px]">
           <div className="flex items-center gap-3 text-purple-400 font-mono text-sm">
             <RefreshCw className="h-5 w-5 animate-spin" />
-            <span>Cargando Telemetría del Resonador Magnético...</span>
+            <span>Cargando Visión General del Resonador...</span>
           </div>
         </div>
       }
     >
-      <MRIPageContent />
+      <MRIOverviewPageContent />
     </Suspense>
   )
 }

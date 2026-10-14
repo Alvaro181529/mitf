@@ -80,37 +80,105 @@ export function TopNavbar() {
     }
   }
 
-  // Título dinámico según la página
-  const getHeaderTitle = () => {
-    if (pathname?.startsWith("/mri")) {
-      return "Resonador Magnético 1.5T • GE LX/Mx"
+  // Título y descripción dinámicos según la página exacta
+  const getHeaderInfo = () => {
+    if (pathname === "/mri") {
+      return {
+        title: "Resonador 1.5T • Visión 360°",
+        desc: "Campo magnético B0, Larmor 63.88MHz, criogenia y estado de subsistemas",
+      }
+    }
+    if (pathname === "/mri/thermal") {
+      return {
+        title: "Gabinete Térmico & Ventilador (PCFT)",
+        desc: "Supervisión de pcft.log, paros de ventilador (fan=0) y shutdowns",
+      }
+    }
+    if (pathname === "/mri/prescan") {
+      return {
+        title: "Prescan & Homogeneidad Shimming B0",
+        desc: "Frecuencia Larmor, ganancia TG, R1/R2 y registro scn.out",
+      }
+    }
+    if (pathname === "/mri/coils") {
+      return {
+        title: "Matriz de Bobinas RF & Puertos",
+        desc: "Conectores TOP, BOTTOM, A, B e identificación BTE en coilid.log",
+      }
+    }
+    if (pathname === "/mri/epic") {
+      return {
+        title: "Secuencias de Pulsos & Errores EPIC",
+        desc: "Variables CV de control (.e) con diagnóstico e impacto clínico",
+      }
+    }
+    if (pathname === "/mri/faraday") {
+      return {
+        title: "Ruido RF & Blindaje Jaula de Faraday",
+        desc: "Piso de ruido térmico y detección de fugas electromagnéticas en tns.log",
+      }
+    }
+    if (pathname === "/mri/service") {
+      return {
+        title: "Auditoría de Servicio Remoto",
+        desc: "Trazabilidad de herramientas de ingeniería y comandos en remote_access.log",
+      }
     }
     if (pathname === "/" || pathname === "/hardware") {
-      return "Tomógrafo Computarizado • GE CT99"
+      return {
+        title: "Tomógrafo Computarizado • GE CT99",
+        desc: "Monitoreo de Tubo RX, Gantry y Subsistemas TSM",
+      }
     }
     if (pathname?.startsWith("/warmup")) {
-      return "Calentamiento de Tubo RX"
+      return {
+        title: "Calentamiento de Tubo RX",
+        desc: "Rutinas térmicas de tubo y eventos de omisión",
+      }
     }
     if (pathname?.startsWith("/map")) {
-      return "Mapa Interactivo de Nodos TSM"
+      return {
+        title: "Mapa Interactivo de Nodos TSM",
+        desc: "Topología visual del tomógrafo y buses de comunicación",
+      }
     }
     if (pathname?.startsWith("/atrec")) {
-      return "Bitácora ATREC & Calibraciones"
+      return {
+        title: "Bitácora ATREC & Calibraciones",
+        desc: "Mantenimiento preventivo y QA del tomógrafo",
+      }
     }
     if (pathname?.startsWith("/logs")) {
-      return "Visor de Logs Ermes"
+      return {
+        title: "Visor de Logs Ermes",
+        desc: "Inspección de logs y códigos de evento Ermes",
+      }
     }
     if (pathname?.startsWith("/telemetry")) {
-      return "Telemetría Buses CAN & DAS"
+      return {
+        title: "Telemetría Buses CAN & DAS",
+        desc: "Trazas de jedi_can_at_error.log y das_errors.log",
+      }
     }
     if (pathname?.startsWith("/snapshots")) {
-      return "Snapshots & Sincronización en Base de Datos"
+      return {
+        title: "Snapshots & Base de Datos",
+        desc: "Auditoría de sincronización y momentos guardados en PostgreSQL",
+      }
     }
     if (pathname?.startsWith("/servers")) {
-      return "Gestión de Servidores SSH & Equipos"
+      return {
+        title: "Gestión de Servidores SSH & Equipos",
+        desc: "Administración de hosts, puertos, credenciales y modalidades médicas",
+      }
     }
-    return currentModalityConfig.name
+    return {
+      title: currentModalityConfig.name,
+      desc: currentModalityConfig.description,
+    }
   }
+
+  const headerInfo = getHeaderInfo()
 
   return (
     <header className="sticky top-0 z-30 h-16 w-full border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md px-4 sm:px-6 lg:px-8 flex items-center justify-between">
@@ -128,7 +196,7 @@ export function TopNavbar() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-base sm:text-lg font-bold text-slate-100">
-              {getHeaderTitle()}
+              {headerInfo.title}
             </h1>
             <span
               className={`text-[10px] px-2 py-0.5 rounded font-mono font-semibold border ${
@@ -141,7 +209,7 @@ export function TopNavbar() {
             </span>
           </div>
           <p className="text-xs text-slate-400 hidden sm:block">
-            {currentModalityConfig.description}
+            {headerInfo.desc}
           </p>
         </div>
       </div>

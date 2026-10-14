@@ -2,7 +2,7 @@
 
 import React from "react"
 import { HardwareDashboard } from "@/components/HardwareDashboard"
-import { MRIDashboard } from "@/components/MRIDashboard"
+import { MRIOverviewView } from "@/components/mri/MRIOverviewView"
 import { useApp } from "@/context/AppContext"
 import { Activity, Magnet } from "lucide-react"
 
@@ -60,7 +60,7 @@ export default function HomePage() {
 
       {/* Renderizado condicional de la vista según el equipo activo */}
       {effectiveModality === "MRI" ? (
-        <MRIDashboard serverId={selectedServerId} />
+        <MRIOverviewView serverId={selectedServerId} />
       ) : (
         <HardwareDashboard serverId={selectedServerId} />
       )}
