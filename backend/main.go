@@ -32,6 +32,7 @@ func main() {
 
 	logHandler := handlers.NewLogHandler(sshClient, dbRepo)
 	hardwareHandler := handlers.NewHardwareHandler(sshClient, dbRepo)
+	mriHandler := handlers.NewMRIHandler(sshClient, dbRepo)
 	atrecHandler := handlers.NewATRECHandler(atrecRepo)
 	configHandler := handlers.NewConfigHandler(dbRepo)
 
@@ -49,7 +50,7 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		w.Write([]byte(`{"service":"MITFV2 Multi-Server SSH Linux Log Reader & GE CT99 Parser API","version":"2.4.0","multi_server_supported":true,"query_param":"?server_id=<id>","endpoints":{"health":"/api/health?server_id=1","ssh_test":"/api/ssh/test?server_id=1","configs":"GET,POST /api/v1/configs","active_config":"GET /api/v1/configs/active","config_by_id":"GET,PUT,DELETE /api/v1/configs/:id","activate_config":"POST /api/v1/configs/:id/activate","ls":"/api/ls?server_id=1&path=<subpath>","logs_filtered":"GET /api/logs?server_id=1&severity=<level>&host=<host>&search=<text>&device=<dev>&date=<date>&page=<n>&limit=<n>","log_sync_status":"GET /api/v1/logs/sync-status?server_id=1","hardware_summary":"GET /api/v1/hardware/summary?server_id=1","hardware_snapshots":"GET /api/v1/hardware/snapshots?server_id=1&limit=100","tube_health":"GET /api/v1/hardware/tube-health?server_id=1","tube_warmup":"GET /api/v1/hardware/tube-warmup?server_id=1&limit=50","gantry_stats":"GET /api/v1/hardware/gantry-stats?server_id=1","interactive_map":"GET /api/v1/hardware/interactive-map?server_id=1","alerts_events":"GET /api/v1/alerts/events?server_id=1&severity=2&tsm_subsystem=1&limit=50","alerts_tsm":"GET /api/v1/alerts/tsm/:subsystem_id?server_id=1","jedi_can":"GET /api/v1/logs/jedi-can?server_id=1","das_errors":"GET /api/v1/logs/das-errors?server_id=1","atrec_tickets":"GET,POST /api/v1/atrec/tickets (?status=OPEN)","atrec_calibration":"PUT /api/v1/atrec/tickets/:id/calibration","atrec_close":"PATCH /api/v1/atrec/tickets/:id/close"}}` + "\n"))
+		w.Write([]byte(`{"service":"MITFV2 Multi-Modality SSH Linux Log Reader & Medical Diagnostic API (CT99 & MRI GE LX/Mx)","version":"2.5.0","multi_server_supported":true,"modalities":["CT","MRI"],"query_param":"?server_id=<id>","endpoints":{"health":"/api/health?server_id=1","ssh_test":"/api/ssh/test?server_id=1","configs":"GET,POST /api/v1/configs","active_config":"GET /api/v1/configs/active","config_by_id":"GET,PUT,DELETE /api/v1/configs/:id","activate_config":"POST /api/v1/configs/:id/activate","ls":"/api/ls?server_id=1&path=<subpath>","logs_filtered":"GET /api/logs?server_id=1&severity=<level>&host=<host>&search=<text>&device=<dev>&date=<date>&page=<n>&limit=<n>","log_sync_status":"GET /api/v1/logs/sync-status?server_id=1","ct_hardware_summary":"GET /api/v1/hardware/summary?server_id=1","ct_tube_health":"GET /api/v1/hardware/tube-health?server_id=1","ct_tube_warmup":"GET /api/v1/hardware/tube-warmup?server_id=1&limit=50","ct_gantry_stats":"GET /api/v1/hardware/gantry-stats?server_id=1","mri_summary":"GET /api/v1/mri/summary?server_id=2","mri_thermal":"GET /api/v1/mri/thermal?server_id=2&lines=100","mri_prescan":"GET /api/v1/mri/prescan?server_id=2","mri_sessions":"GET /api/v1/mri/sessions?server_id=2&lines=2000","mri_coils":"GET /api/v1/mri/coils?server_id=2","mri_epic_errors":"GET /api/v1/mri/epic-errors?server_id=2","mri_noise_monitor":"GET /api/v1/mri/noise-monitor?server_id=2","mri_remote_service":"GET /api/v1/mri/remote-service?server_id=2","mri_storage_ims":"GET /api/v1/mri/storage-ims?server_id=2","mri_vxworks_crashes":"GET /api/v1/mri/vxworks-crashes?server_id=2","atrec_tickets":"GET,POST /api/v1/atrec/tickets (?status=OPEN)"}}` + "\n"))
 	})
 
 	mux.HandleFunc("/api/health", logHandler.HealthHandler)
@@ -74,7 +75,7 @@ func main() {
 	mux.HandleFunc("/api/logs/sync-status", logHandler.SyncStatusHandler)
 
 	// ==============================================================
-	// Endpoints V1: Módulo de Métricas de Hardware (KPIs, soportan ?server_id=X)
+	// Endpoints V1: Módulo Tomógrafo CT (GE CT99, soportan ?server_id=X)
 	// ==============================================================
 	mux.HandleFunc("/api/v1/hardware/tube-health", hardwareHandler.TubeHealthHandler)
 	mux.HandleFunc("/api/v1/hardware/tube-warmup", hardwareHandler.TubeWarmupHandler)
@@ -86,21 +87,37 @@ func main() {
 	mux.HandleFunc("/api/hardware/snapshots", hardwareHandler.SnapshotsHandler)
 	mux.HandleFunc("/api/v1/hardware/interactive-map", hardwareHandler.InteractiveMapHandler)
 	mux.HandleFunc("/api/hardware/interactive-map", hardwareHandler.InteractiveMapHandler)
-
-	// ==============================================================
-	// Endpoints V1: Módulo de Alertas por Subsistema TSM (soportan ?server_id=X)
-	// ==============================================================
 	mux.HandleFunc("/api/v1/alerts/events", hardwareHandler.TSMAlertsEventsHandler)
 	mux.HandleFunc("/api/v1/alerts/tsm/", hardwareHandler.TSMAlertsBySubsystemHandler)
-
-	// ==============================================================
-	// Endpoints V1: Módulo de Telemetría Específica (soportan ?server_id=X)
-	// ==============================================================
 	mux.HandleFunc("/api/v1/logs/jedi-can", hardwareHandler.JediCanLogsHandler)
 	mux.HandleFunc("/api/v1/logs/das-errors", hardwareHandler.DasErrorsLogsHandler)
 
 	// ==============================================================
-	// Endpoints V1: Módulo ATREC (Gestión de Bitácora de Mantenimiento y Calibración)
+	// Endpoints V1: Módulo Resonador Magnético MRI GE 1.5T LX/Mx (soportan ?server_id=X)
+	// ==============================================================
+	mux.HandleFunc("/api/v1/mri/summary", mriHandler.SummaryHandler)
+	mux.HandleFunc("/api/mri/summary", mriHandler.SummaryHandler)
+	mux.HandleFunc("/api/v1/mri/thermal", mriHandler.ThermalHandler)
+	mux.HandleFunc("/api/mri/thermal", mriHandler.ThermalHandler)
+	mux.HandleFunc("/api/v1/mri/prescan", mriHandler.PrescanHandler)
+	mux.HandleFunc("/api/mri/prescan", mriHandler.PrescanHandler)
+	mux.HandleFunc("/api/v1/mri/sessions", mriHandler.SessionsHandler)
+	mux.HandleFunc("/api/mri/sessions", mriHandler.SessionsHandler)
+	mux.HandleFunc("/api/v1/mri/coils", mriHandler.CoilsHandler)
+	mux.HandleFunc("/api/mri/coils", mriHandler.CoilsHandler)
+	mux.HandleFunc("/api/v1/mri/epic-errors", mriHandler.EPICSequenceErrorsHandler)
+	mux.HandleFunc("/api/mri/epic-errors", mriHandler.EPICSequenceErrorsHandler)
+	mux.HandleFunc("/api/v1/mri/noise-monitor", mriHandler.NoiseMonitorHandler)
+	mux.HandleFunc("/api/mri/noise-monitor", mriHandler.NoiseMonitorHandler)
+	mux.HandleFunc("/api/v1/mri/remote-service", mriHandler.RemoteServiceHandler)
+	mux.HandleFunc("/api/mri/remote-service", mriHandler.RemoteServiceHandler)
+	mux.HandleFunc("/api/v1/mri/storage-ims", mriHandler.StorageIMSHandler)
+	mux.HandleFunc("/api/mri/storage-ims", mriHandler.StorageIMSHandler)
+	mux.HandleFunc("/api/v1/mri/vxworks-crashes", mriHandler.VxWorksCrashesHandler)
+	mux.HandleFunc("/api/mri/vxworks-crashes", mriHandler.VxWorksCrashesHandler)
+
+	// ==============================================================
+	// Endpoints V1: Módulo ATREC (Bitácora de Mantenimiento y QA)
 	// ==============================================================
 	mux.HandleFunc("/api/v1/atrec/tickets", atrecHandler.TicketsRouter)
 	mux.HandleFunc("/api/v1/atrec/tickets/", atrecHandler.TicketsRouter)
@@ -110,25 +127,18 @@ func main() {
 	// Aplicar middleware CORS
 	serverHandler := handlers.CORSMiddleware(mux)
 
-	// 6. Iniciar servidor HTTP
+	// Iniciar servidor HTTP
 	log.Printf("==========================================================")
-	log.Printf(" Backend MITFV2 Multi-Server iniciado en http://localhost%s", config.ServerPort)
-	log.Printf(" API Health:           http://localhost%s/api/health?server_id=1", config.ServerPort)
+	log.Printf(" Backend MITFV2 Multi-Modality (CT & MRI) iniciado en http://localhost%s", config.ServerPort)
+	log.Printf(" API Health:           http://localhost%s/api/health", config.ServerPort)
 	log.Printf(" API CRUD Configs:     http://localhost%s/api/v1/configs", config.ServerPort)
-	log.Printf(" API Active Config:    http://localhost%s/api/v1/configs/active", config.ServerPort)
-	log.Printf(" API Hardware Summary: http://localhost%s/api/v1/hardware/summary?server_id=1", config.ServerPort)
-	log.Printf(" API Snapshots DB:     http://localhost%s/api/v1/hardware/snapshots?server_id=1", config.ServerPort)
-	log.Printf(" API Tube Warm-up:     http://localhost%s/api/v1/hardware/tube-warmup?server_id=1", config.ServerPort)
-	log.Printf(" API Tube Health:      http://localhost%s/api/v1/hardware/tube-health?server_id=1", config.ServerPort)
-	log.Printf(" API Gantry Stats:     http://localhost%s/api/v1/hardware/gantry-stats?server_id=1", config.ServerPort)
-	log.Printf(" API TSM Alerts:       http://localhost%s/api/v1/alerts/events?server_id=1&severity=2", config.ServerPort)
-	log.Printf(" API ATREC Tickets:    http://localhost%s/api/v1/atrec/tickets", config.ServerPort)
-	log.Printf(" API Logs (Filtros):   http://localhost%s/api/logs?server_id=1&severity=3", config.ServerPort)
-	log.Printf(" API Log Sync Status:  http://localhost%s/api/v1/logs/sync-status?server_id=1", config.ServerPort)
-	log.Printf(" Servidor Linux Base:  %s@%s:%d", config.SSHUser, config.SSHHost, config.SSHPort)
+	log.Printf(" API MRI 1.5T Summary: http://localhost%s/api/v1/mri/summary", config.ServerPort)
+	log.Printf(" API MRI Thermal:      http://localhost%s/api/v1/mri/thermal", config.ServerPort)
+	log.Printf(" API MRI Prescan:      http://localhost%s/api/v1/mri/prescan", config.ServerPort)
+	log.Printf(" API CT Summary:       http://localhost%s/api/v1/hardware/summary", config.ServerPort)
 	log.Printf("==========================================================")
 
 	if err := http.ListenAndServe(config.ServerPort, serverHandler); err != nil {
-		log.Fatalf("Error crítico al iniciar el servidor HTTP: %v", err)
+		log.Fatalf("[FATAL] Error en el servidor HTTP: %v", err)
 	}
 }

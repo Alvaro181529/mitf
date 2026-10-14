@@ -25,6 +25,7 @@ type ServerConfig struct {
 	SSHMode          string    `json:"ssh_mode"`
 	RemoteLogPath    string    `json:"remote_log_path"`
 	ServerPort       string    `json:"server_port"`
+	Modality         string    `json:"modality"` // "CT" (Tomógrafo) o "MRI" (Resonador)
 	IsActive         bool      `json:"is_active"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
@@ -106,14 +107,16 @@ func (r *DBRepository) migrate() error {
 		ssh_mode VARCHAR(50) NOT NULL DEFAULT 'standard',
 		remote_log_path VARCHAR(500) NOT NULL DEFAULT '/home/server/log',
 		server_port VARCHAR(50) NOT NULL DEFAULT ':8080',
+		modality VARCHAR(50) NOT NULL DEFAULT 'CT',
 		is_active BOOLEAN NOT NULL DEFAULT true,
 		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 	);
 	CREATE INDEX IF NOT EXISTS idx_server_configs_is_active ON server_configs(is_active);
 
-	-- Asegurar que la columna ssh_mode exista si la tabla fue creada previamente
+	-- Asegurar que las columnas existan si la tabla fue creada previamente
 	ALTER TABLE server_configs ADD COLUMN IF NOT EXISTS ssh_mode VARCHAR(50) NOT NULL DEFAULT 'standard';
+	ALTER TABLE server_configs ADD COLUMN IF NOT EXISTS modality VARCHAR(50) NOT NULL DEFAULT 'CT';
 
 	CREATE TABLE IF NOT EXISTS atrec_tickets (
 		ticket_id VARCHAR(50) PRIMARY KEY,
@@ -134,7 +137,7 @@ func (r *DBRepository) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_atrec_tickets_status ON atrec_tickets(status);
 
 	-- Tabla de logs parseados de gesys_ct99.log
-	CREATE TABLE IF NOT EXISTS parsed_logs (\
+	CREATE TABLE IF NOT EXISTS parsed_logs (
 		id BIGSERIAL PRIMARY KEY,
 		server_id BIGINT NOT NULL DEFAULT 1,
 		sr_id VARCHAR(100) NOT NULL,
@@ -251,7 +254,7 @@ func (r *DBRepository) migrate() error {
 	return tx.Commit()
 }
 
-// seedInitialConfig inserta los valores del archivo .env si la tabla está vacía.
+// seedInitialConfig inserta los valores del archivo .env si la tabla está vacía y asegura la configuración del Resonador.
 func (r *DBRepository) seedInitialConfig() error {
 	var count int
 	err := r.db.QueryRow("SELECT COUNT(*) FROM server_configs").Scan(&count)
@@ -271,6 +274,7 @@ func (r *DBRepository) seedInitialConfig() error {
 			SSHMode:          config.SSHMode,
 			RemoteLogPath:    config.RemoteLogPath,
 			ServerPort:       config.ServerPort,
+			Modality:         "CT",
 			IsActive:         true,
 		}
 		_, err := r.Create(initial)
@@ -286,13 +290,36 @@ func (r *DBRepository) seedInitialConfig() error {
 		}
 	}
 
+	// Verificar si el servidor del Resonador (/home/server/resonador) ya está registrado en BD
+	var mriCount int
+	err = r.db.QueryRow("SELECT COUNT(*) FROM server_configs WHERE remote_log_path = '/home/server/resonador' OR modality = 'MRI'").Scan(&mriCount)
+	if err == nil && mriCount == 0 {
+		mriServer := &ServerConfig{
+			Name:             "Resonador MRI GE 1.5T LX/Mx",
+			SSHHost:          config.SSHHost,
+			SSHPort:          config.SSHPort,
+			SSHUser:          config.SSHUser,
+			SSHPassword:      config.SSHPassword,
+			SSHKeyPath:       config.SSHKeyPath,
+			SSHKeyPassphrase: config.SSHKeyPassphrase,
+			SSHMode:          "legacy",
+			RemoteLogPath:    "/home/server/resonador",
+			ServerPort:       config.ServerPort,
+			Modality:         "MRI",
+			IsActive:         false,
+		}
+		if _, err := r.Create(mriServer); err == nil {
+			log.Println("[DB SEED] Configuración de Resonador MRI (/home/server/resonador) sembrada automáticamente")
+		}
+	}
+
 	return nil
 }
 
 // GetAll retorna todas las configuraciones guardadas en PostgreSQL.
 func (r *DBRepository) GetAll() ([]ServerConfig, error) {
 	rows, err := r.db.Query(`
-		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, is_active, created_at, updated_at
+		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, modality, is_active, created_at, updated_at
 		FROM server_configs
 		ORDER BY id ASC
 	`)
@@ -307,7 +334,7 @@ func (r *DBRepository) GetAll() ([]ServerConfig, error) {
 		if err := rows.Scan(
 			&c.ID, &c.Name, &c.SSHHost, &c.SSHPort, &c.SSHUser, &c.SSHPassword,
 			&c.SSHKeyPath, &c.SSHKeyPassphrase, &c.SSHMode, &c.RemoteLogPath, &c.ServerPort,
-			&c.IsActive, &c.CreatedAt, &c.UpdatedAt,
+			&c.Modality, &c.IsActive, &c.CreatedAt, &c.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -324,14 +351,14 @@ func (r *DBRepository) GetAll() ([]ServerConfig, error) {
 func (r *DBRepository) GetByID(id int64) (*ServerConfig, error) {
 	var c ServerConfig
 	query := `
-		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, is_active, created_at, updated_at
+		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, modality, is_active, created_at, updated_at
 		FROM server_configs
 		WHERE id = $1
 	`
 	err := r.db.QueryRow(query, id).Scan(
 		&c.ID, &c.Name, &c.SSHHost, &c.SSHPort, &c.SSHUser, &c.SSHPassword,
 		&c.SSHKeyPath, &c.SSHKeyPassphrase, &c.SSHMode, &c.RemoteLogPath, &c.ServerPort,
-		&c.IsActive, &c.CreatedAt, &c.UpdatedAt,
+		&c.Modality, &c.IsActive, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -346,7 +373,7 @@ func (r *DBRepository) GetByID(id int64) (*ServerConfig, error) {
 func (r *DBRepository) GetActive() (*ServerConfig, error) {
 	var c ServerConfig
 	query := `
-		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, is_active, created_at, updated_at
+		SELECT id, name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, modality, is_active, created_at, updated_at
 		FROM server_configs
 		WHERE is_active = true
 		ORDER BY updated_at DESC, id DESC
@@ -355,7 +382,7 @@ func (r *DBRepository) GetActive() (*ServerConfig, error) {
 	err := r.db.QueryRow(query).Scan(
 		&c.ID, &c.Name, &c.SSHHost, &c.SSHPort, &c.SSHUser, &c.SSHPassword,
 		&c.SSHKeyPath, &c.SSHKeyPassphrase, &c.SSHMode, &c.RemoteLogPath, &c.ServerPort,
-		&c.IsActive, &c.CreatedAt, &c.UpdatedAt,
+		&c.Modality, &c.IsActive, &c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -389,6 +416,13 @@ func (r *DBRepository) Create(cfg *ServerConfig) (*ServerConfig, error) {
 	if strings.TrimSpace(cfg.SSHMode) == "" {
 		cfg.SSHMode = "standard"
 	}
+	if strings.TrimSpace(cfg.Modality) == "" {
+		if strings.Contains(strings.ToLower(cfg.RemoteLogPath), "resonador") || strings.Contains(strings.ToLower(cfg.Name), "resonador") || strings.Contains(strings.ToLower(cfg.Name), "mri") {
+			cfg.Modality = "MRI"
+		} else {
+			cfg.Modality = "CT"
+		}
+	}
 
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -403,14 +437,14 @@ func (r *DBRepository) Create(cfg *ServerConfig) (*ServerConfig, error) {
 	}
 
 	query := `
-		INSERT INTO server_configs (name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, is_active, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+		INSERT INTO server_configs (name, ssh_host, ssh_port, ssh_user, ssh_password, ssh_key_path, ssh_key_passphrase, ssh_mode, remote_log_path, server_port, modality, is_active, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
 		RETURNING id, created_at, updated_at
 	`
 	err = tx.QueryRow(
 		query,
 		cfg.Name, cfg.SSHHost, cfg.SSHPort, cfg.SSHUser, cfg.SSHPassword,
-		cfg.SSHKeyPath, cfg.SSHKeyPassphrase, cfg.SSHMode, cfg.RemoteLogPath, cfg.ServerPort, cfg.IsActive,
+		cfg.SSHKeyPath, cfg.SSHKeyPassphrase, cfg.SSHMode, cfg.RemoteLogPath, cfg.ServerPort, cfg.Modality, cfg.IsActive,
 	).Scan(&cfg.ID, &cfg.CreatedAt, &cfg.UpdatedAt)
 	if err != nil {
 		return nil, err
@@ -454,7 +488,9 @@ func (r *DBRepository) Update(id int64, cfg *ServerConfig) (*ServerConfig, error
 	if strings.TrimSpace(cfg.SSHMode) != "" {
 		existing.SSHMode = cfg.SSHMode
 	}
-
+	if strings.TrimSpace(cfg.Modality) != "" {
+		existing.Modality = cfg.Modality
+	}
 	if strings.TrimSpace(cfg.RemoteLogPath) != "" {
 		existing.RemoteLogPath = cfg.RemoteLogPath
 	}
@@ -479,15 +515,15 @@ func (r *DBRepository) Update(id int64, cfg *ServerConfig) (*ServerConfig, error
 		UPDATE server_configs
 		SET name = $1, ssh_host = $2, ssh_port = $3, ssh_user = $4, ssh_password = $5,
 		    ssh_key_path = $6, ssh_key_passphrase = $7, ssh_mode = $8, remote_log_path = $9,
-		    server_port = $10, is_active = $11, updated_at = CURRENT_TIMESTAMP
-		WHERE id = $12
+		    server_port = $10, modality = $11, is_active = $12, updated_at = CURRENT_TIMESTAMP
+		WHERE id = $13
 		RETURNING updated_at
 	`
 	err = tx.QueryRow(
 		query,
 		existing.Name, existing.SSHHost, existing.SSHPort, existing.SSHUser,
 		existing.SSHPassword, existing.SSHKeyPath, existing.SSHKeyPassphrase,
-		existing.SSHMode, existing.RemoteLogPath, existing.ServerPort, existing.IsActive, id,
+		existing.SSHMode, existing.RemoteLogPath, existing.ServerPort, existing.Modality, existing.IsActive, id,
 	).Scan(&existing.UpdatedAt)
 	if err != nil {
 		return nil, err
