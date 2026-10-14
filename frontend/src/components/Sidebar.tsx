@@ -2,88 +2,27 @@
 
 import React from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { useApp } from "@/context/AppContext"
 import {
-  Activity,
-  Flame,
-  MapPin,
-  ClipboardList,
-  FileText,
-  Radio,
-  Server,
   HeartPulse,
   ChevronLeft,
   ChevronRight,
   ShieldCheck,
   ShieldAlert,
   Database,
-  History,
   RefreshCw,
   X,
+  Magnet,
+  Activity,
+  PlusCircle,
 } from "lucide-react"
-
-export const NAV_ITEMS = [
-  {
-    href: "/",
-    label: "Hardware & Telemetría",
-    shortLabel: "Hardware",
-    icon: Activity,
-    description: "KPIs Tubo RX, Gantry y Subsistemas",
-  },
-  {
-    href: "/warmup",
-    label: "Calentamiento Tubo",
-    shortLabel: "Warm-up",
-    icon: Flame,
-    description: "Rutinas térmicas y omisiones",
-  },
-  {
-    href: "/map",
-    label: "Mapa Interactivo",
-    shortLabel: "Mapa TSM",
-    icon: MapPin,
-    description: "Topología visual y estado de nodos",
-  },
-  {
-    href: "/atrec",
-    label: "Bitácora ATREC",
-    shortLabel: "ATREC",
-    icon: ClipboardList,
-    description: "Mantenimiento y Calibración QA",
-  },
-  {
-    href: "/logs",
-    label: "Visor de logs",
-    shortLabel: "Logs",
-    icon: FileText,
-    description: "log y filtros Ermes",
-  },
-  {
-    href: "/telemetry",
-    label: "Buses CAN / DAS",
-    shortLabel: "Telemetría",
-    icon: Radio,
-    description: "jedi_can.log y das_errors.log",
-  },
-  {
-    href: "/snapshots",
-    label: "Snapshots & BD Sync",
-    shortLabel: "Snapshots",
-    icon: History,
-    description: "Auditoría de sincronización y momentos BD",
-  },
-  {
-    href: "/servers",
-    label: "Servidores SSH",
-    shortLabel: "Servidores",
-    icon: Server,
-    description: "Gestión de hosts y conexiones",
-  },
-] as const
+import { SUPPORTED_MODALITIES, COMMON_NAV_ITEMS } from "@/config/modalities"
+import { EquipmentModality } from "@/types"
 
 export function Sidebar() {
   const pathname = usePathname()
+  const router = useRouter()
   const {
     selectedServerId,
     serverList,
@@ -96,6 +35,8 @@ export function Sidebar() {
     setSidebarCollapsed,
     mobileMenuOpen,
     setMobileMenuOpen,
+    activeModality,
+    setActiveModality,
   } = useApp()
 
   // Determinar servidor mostrado
@@ -103,14 +44,14 @@ export function Sidebar() {
     ? serverList.find((s) => s.id === selectedServerId) || activeServer
     : activeServer
 
+  const effectiveModality = (currentConfig?.modality || activeModality || "CT") as EquipmentModality
+  const currentModalityConfig = SUPPORTED_MODALITIES.find((m) => m.id === effectiveModality) || SUPPORTED_MODALITIES[0]
+
   const serverDisplayText = currentConfig
     ? `${currentConfig.ssh_host}:${currentConfig.ssh_port}`
     : "Sin Host"
 
-  // Determinar estilos visuales tricromáticos:
-  // Verde: Si hay conexión SSH activa (connected)
-  // Rojo: Si no hay conexión / offline (disconnected)
-  // Azul: Si está guardado en la base de datos PostgreSQL (saved_db)
+  // Estilos tricromáticos de conexión
   const isSavedInDB = Boolean(currentConfig?.id && currentConfig.id > 0)
   const effectiveStatus =
     serverStatus === "saved_db" && !isSavedInDB ? "disconnected" : serverStatus
@@ -163,11 +104,18 @@ export function Sidebar() {
   }
 
   const handleBadgeClick = () => {
-    // Si ya está desconectado y guardado en BD, permitir alternar a vista BD
     if (effectiveStatus === "disconnected" && isSavedInDB) {
       setServerStatus("saved_db")
     } else {
       checkServerConnection(currentConfig?.id)
+    }
+  }
+
+  const handleSelectModality = (modalityId: EquipmentModality) => {
+    setActiveModality(modalityId)
+    const targetConfig = SUPPORTED_MODALITIES.find((m) => m.id === modalityId)
+    if (targetConfig && targetConfig.basePath !== "#") {
+      router.push(targetConfig.basePath)
     }
   }
 
@@ -190,16 +138,26 @@ export function Sidebar() {
         {/* Brand / Logo */}
         <div className="flex items-center justify-between h-16 px-4 border-b border-slate-800/80">
           <div className="flex items-center gap-3 overflow-hidden">
-            <div className="p-2 rounded-xl bg-gradient-to-br from-blue-600 to-indigo-700 text-white shadow-md shadow-blue-500/20 shrink-0">
-              <HeartPulse className="h-5 w-5" />
+            <div className={`p-2 rounded-xl bg-gradient-to-br ${
+              effectiveModality === "MRI"
+                ? "from-purple-600 to-indigo-700 shadow-purple-500/20"
+                : "from-cyan-600 to-blue-700 shadow-cyan-500/20"
+            } text-white shadow-md shrink-0 transition-colors`}>
+              {effectiveModality === "MRI" ? (
+                <Magnet className="h-5 w-5" />
+              ) : (
+                <HeartPulse className="h-5 w-5" />
+              )}
             </div>
             {!sidebarCollapsed && (
               <div className="flex flex-col min-w-0">
                 <span className="font-bold text-sm tracking-tight text-slate-100 truncate">
-                  MITFV2 <span className="text-blue-400 font-mono text-xs">CT99</span>
+                  MITFV2 <span className={`font-mono text-xs ${effectiveModality === "MRI" ? "text-purple-400" : "text-cyan-400"}`}>
+                    {effectiveModality}
+                  </span>
                 </span>
                 <span className="text-[10px] text-slate-400 truncate">
-                  Monitoreo de Tomógrafos
+                  {currentModalityConfig.name}
                 </span>
               </div>
             )}
@@ -214,6 +172,52 @@ export function Sidebar() {
           </button>
         </div>
 
+        {/* SELECTOR DE EQUIPOS / MODALIDADES (Separación CT vs MRI vs Extensible) */}
+        {!sidebarCollapsed && (
+          <div className="p-3 border-b border-slate-900 bg-slate-950/40">
+            <div className="flex items-center justify-between mb-1.5 px-0.5">
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 font-mono">
+                Modalidad Activa
+              </span>
+              <Link
+                href="/servers"
+                className="text-[10px] text-purple-400 hover:text-purple-300 flex items-center gap-1 font-mono"
+                title="Configurar más equipos"
+              >
+                <PlusCircle className="h-3 w-3" />
+                <span>Gestionar</span>
+              </Link>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800/80">
+              {SUPPORTED_MODALITIES.filter(m => m.isAvailable).map((mod) => {
+                const isSelected = effectiveModality === mod.id
+                return (
+                  <button
+                    key={mod.id}
+                    type="button"
+                    onClick={() => handleSelectModality(mod.id)}
+                    className={`flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-semibold transition-all ${
+                      isSelected
+                        ? mod.id === "MRI"
+                          ? "bg-purple-600 text-white shadow-sm shadow-purple-600/30"
+                          : "bg-cyan-600 text-white shadow-sm shadow-cyan-600/30"
+                        : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+                    }`}
+                  >
+                    {mod.id === "MRI" ? (
+                      <Magnet className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <Activity className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate">{mod.badgeText}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
         {/* Server Status Badge */}
         <div className="p-3 border-b border-slate-900">
           <div
@@ -221,7 +225,7 @@ export function Sidebar() {
             className={`flex items-center gap-2 p-2 rounded-lg bg-slate-900/80 border transition-all cursor-pointer ${
               statusStyles.containerBorder
             } ${sidebarCollapsed ? "justify-center" : "justify-between"}`}
-            title={`Servidor: ${serverDisplayText} • Estado: ${statusStyles.label} (Clic para verificar conexión SSH)`}
+            title={`Servidor: ${serverDisplayText} • Modalidad: ${effectiveModality} • Estado: ${statusStyles.label}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="relative flex h-2 w-2 shrink-0">
@@ -240,22 +244,23 @@ export function Sidebar() {
                     {serverDisplayText}
                   </span>
                   <div className="flex items-center gap-1.5 min-w-0">
+                    <span
+                      className={`text-[8px] px-1 py-0.2 rounded border font-semibold shrink-0 ${
+                        effectiveModality === "MRI"
+                          ? "bg-purple-950/80 text-purple-300 border-purple-800/80"
+                          : "bg-cyan-950/80 text-cyan-300 border-cyan-800/80"
+                      }`}
+                    >
+                      {effectiveModality}
+                    </span>
                     <span className="text-[9px] text-slate-400 truncate">
-                      {currentConfig?.name || "Tomógrafo Principal"}
+                      {currentConfig?.name || currentModalityConfig.defaultModel}
                     </span>
                     <span
                       className={`text-[8px] px-1 py-0.2 rounded border font-semibold shrink-0 ${statusStyles.badgeBg}`}
                     >
                       {statusStyles.badgeText}
                     </span>
-                    {currentConfig?.ssh_mode === "legacy" && (
-                      <span
-                        className="text-[8px] px-1 py-0.2 rounded border border-amber-800/80 bg-amber-950/80 text-amber-300 font-mono font-semibold shrink-0"
-                        title="Protocolos SSH antiguos CT99 activos"
-                      >
-                        LEGACY
-                      </span>
-                    )}
                   </div>
                 </div>
               )}
@@ -271,7 +276,7 @@ export function Sidebar() {
                 >
                   <RefreshCw
                     className={`h-3 w-3 ${
-                      isCheckingConnection ? "animate-spin text-blue-400" : ""
+                      isCheckingConnection ? "animate-spin text-purple-400" : ""
                     }`}
                   />
                 </button>
@@ -281,40 +286,94 @@ export function Sidebar() {
           </div>
         </div>
 
-        {/* Navigation Links */}
-        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon
-            const isActive =
-              item.href === "/"
-                ? pathname === "/" || pathname === "/hardware"
-                : pathname?.startsWith(item.href)
+        {/* Navigation Links agrupados por Modalidad */}
+        <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto">
+          {/* Sección de la modalidad activa */}
+          <div className="space-y-1">
+            {!sidebarCollapsed && (
+              <span className="px-2 text-[10px] uppercase tracking-wider font-semibold text-slate-500 font-mono block mb-1">
+                Vistas {currentModalityConfig.shortName}
+              </span>
+            )}
+            {currentModalityConfig.navItems.map((item) => {
+              const Icon = item.icon
+              const isActive =
+                item.href === "/"
+                  ? pathname === "/" || pathname === "/hardware"
+                  : pathname === item.href || (item.href.includes("?") && pathname === item.href.split("?")[0])
 
-            return (
-              <Link
-                key={item.href}
-                href={item.href}
-                onClick={() => setMobileMenuOpen(false)}
-                className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 ${
-                  isActive
-                    ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-sm shadow-blue-500/10 font-semibold"
-                    : "text-slate-400 hover:text-slate-200 hover:bg-slate-900/80 border border-transparent"
-                } ${sidebarCollapsed ? "justify-center px-2" : ""}`}
-                title={sidebarCollapsed ? item.label : undefined}
-              >
-                <Icon
-                  className={`h-4 w-4 shrink-0 transition-colors ${
-                    isActive ? "text-blue-400" : "text-slate-400 group-hover:text-slate-200"
-                  }`}
-                />
-                {!sidebarCollapsed && (
-                  <div className="flex flex-col min-w-0">
-                    <span className="truncate">{item.label}</span>
-                  </div>
-                )}
-              </Link>
-            )
-          })}
+              const activeColorClass =
+                effectiveModality === "MRI"
+                  ? "bg-purple-600/15 text-purple-400 border-purple-500/30 shadow-purple-500/10"
+                  : "bg-cyan-600/15 text-cyan-400 border-cyan-500/30 shadow-cyan-500/10"
+
+              const textIconActiveClass =
+                effectiveModality === "MRI" ? "text-purple-400" : "text-cyan-400"
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 border ${
+                    isActive
+                      ? `${activeColorClass} shadow-sm font-semibold`
+                      : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+                  } ${sidebarCollapsed ? "justify-center px-2" : ""}`}
+                  title={sidebarCollapsed ? item.label : undefined}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 transition-colors ${
+                      isActive ? textIconActiveClass : "text-slate-400 group-hover:text-slate-200"
+                    }`}
+                  />
+                  {!sidebarCollapsed && (
+                    <div className="flex flex-col min-w-0">
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                  )}
+                </Link>
+              )
+            })}
+          </div>
+
+          {/* Sección Común / Sistema */}
+          <div className="pt-2 border-t border-slate-900/80 space-y-1">
+            {!sidebarCollapsed && (
+              <span className="px-2 text-[10px] uppercase tracking-wider font-semibold text-slate-500 font-mono block mb-1">
+                Sistema & Base de Datos
+              </span>
+            )}
+            {COMMON_NAV_ITEMS.map((item) => {
+              const Icon = item.icon
+              const isActive = pathname?.startsWith(item.href)
+
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileMenuOpen(false)}
+                  className={`group flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 border ${
+                    isActive
+                      ? "bg-blue-600/15 text-blue-400 border-blue-500/30 shadow-sm shadow-blue-500/10 font-semibold"
+                      : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+                  } ${sidebarCollapsed ? "justify-center px-2" : ""}`}
+                  title={sidebarCollapsed ? item.label : undefined}
+                >
+                  <Icon
+                    className={`h-4 w-4 shrink-0 transition-colors ${
+                      isActive ? "text-blue-400" : "text-slate-400 group-hover:text-slate-200"
+                    }`}
+                  />
+                  {!sidebarCollapsed && (
+                    <div className="flex flex-col min-w-0">
+                      <span className="truncate">{item.label}</span>
+                    </div>
+                  )}
+                </Link>
+              )
+            })}
+          </div>
         </nav>
 
         {/* Footer / Collapse Toggle button */}

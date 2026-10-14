@@ -1,20 +1,24 @@
 "use client"
 
 import React from "react"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { useApp } from "@/context/AppContext"
-import { NAV_ITEMS } from "@/components/Sidebar"
-import { Menu, Server } from "lucide-react"
+import { Menu, Server, Magnet, Activity } from "lucide-react"
 import Link from "next/link"
+import { SUPPORTED_MODALITIES } from "@/config/modalities"
+import { EquipmentModality } from "@/types"
 
 export function TopNavbar() {
   const pathname = usePathname()
+  const router = useRouter()
   const {
     selectedServerId,
     serverList,
     activeServer,
     serverStatus,
     setMobileMenuOpen,
+    activeModality,
+    setActiveModality,
   } = useApp()
 
   const currentConfig = selectedServerId
@@ -22,14 +26,13 @@ export function TopNavbar() {
       (activeServer?.id === selectedServerId ? activeServer : null)
     : activeServer
 
+  const effectiveModality = (currentConfig?.modality || activeModality || "CT") as EquipmentModality
+  const currentModalityConfig = SUPPORTED_MODALITIES.find((m) => m.id === effectiveModality) || SUPPORTED_MODALITIES[0]
+
   const displayedHost = currentConfig?.ssh_host || "192.168.122.79"
   const displayedPort = currentConfig?.ssh_port ? `:${currentConfig.ssh_port}` : ":22"
   const displayedName = currentConfig?.name ? ` • ${currentConfig.name}` : ""
 
-  // Determinar estilos visuales tricromáticos:
-  // Verde: Si hay conexión SSH activa (connected)
-  // Rojo: Si no hay conexión / offline (disconnected)
-  // Azul: Si está guardado en la base de datos PostgreSQL (saved_db)
   const isSavedInDB = Boolean(currentConfig?.id && currentConfig.id > 0)
   const effectiveStatus =
     serverStatus === "saved_db" && !isSavedInDB ? "disconnected" : serverStatus
@@ -69,12 +72,45 @@ export function TopNavbar() {
 
   const statusStyles = getStatusStyles()
 
-  const currentNav = NAV_ITEMS.find((item) => {
-    if (item.href === "/") {
-      return pathname === "/" || pathname === "/hardware"
+  const handleSwitchModality = (modalityId: EquipmentModality) => {
+    setActiveModality(modalityId)
+    const target = SUPPORTED_MODALITIES.find(m => m.id === modalityId)
+    if (target && target.basePath !== "#") {
+      router.push(target.basePath)
     }
-    return pathname.startsWith(item.href)
-  })
+  }
+
+  // Título dinámico según la página
+  const getHeaderTitle = () => {
+    if (pathname?.startsWith("/mri")) {
+      return "Resonador Magnético 1.5T • GE LX/Mx"
+    }
+    if (pathname === "/" || pathname === "/hardware") {
+      return "Tomógrafo Computarizado • GE CT99"
+    }
+    if (pathname?.startsWith("/warmup")) {
+      return "Calentamiento de Tubo RX"
+    }
+    if (pathname?.startsWith("/map")) {
+      return "Mapa Interactivo de Nodos TSM"
+    }
+    if (pathname?.startsWith("/atrec")) {
+      return "Bitácora ATREC & Calibraciones"
+    }
+    if (pathname?.startsWith("/logs")) {
+      return "Visor de Logs Ermes"
+    }
+    if (pathname?.startsWith("/telemetry")) {
+      return "Telemetría Buses CAN & DAS"
+    }
+    if (pathname?.startsWith("/snapshots")) {
+      return "Snapshots & Sincronización en Base de Datos"
+    }
+    if (pathname?.startsWith("/servers")) {
+      return "Gestión de Servidores SSH & Equipos"
+    }
+    return currentModalityConfig.name
+  }
 
   return (
     <header className="sticky top-0 z-30 h-16 w-full border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md px-4 sm:px-6 lg:px-8 flex items-center justify-between">
@@ -90,16 +126,57 @@ export function TopNavbar() {
         </button>
 
         <div>
-          <h1 className="text-base sm:text-lg font-bold text-slate-100 flex items-center gap-2">
-            {currentNav?.label || "Tomógrafo GE CT99"}
-          </h1>
+          <div className="flex items-center gap-2">
+            <h1 className="text-base sm:text-lg font-bold text-slate-100">
+              {getHeaderTitle()}
+            </h1>
+            <span
+              className={`text-[10px] px-2 py-0.5 rounded font-mono font-semibold border ${
+                effectiveModality === "MRI"
+                  ? "bg-purple-950/80 text-purple-300 border-purple-800/80"
+                  : "bg-cyan-950/80 text-cyan-300 border-cyan-800/80"
+              }`}
+            >
+              {effectiveModality}
+            </span>
+          </div>
           <p className="text-xs text-slate-400 hidden sm:block">
-            {currentNav?.description || "Monitoreo Biomédico y Control de Calidad"}
+            {currentModalityConfig.description}
           </p>
         </div>
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-2 sm:gap-3">
+        {/* Switcher Rápido de Modalidad en el Header */}
+        <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
+          <button
+            type="button"
+            onClick={() => handleSwitchModality("CT")}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+              effectiveModality === "CT"
+                ? "bg-cyan-600 text-white shadow-sm"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+            title="Cambiar a vista de Tomógrafo CT"
+          >
+            <Activity className="h-3.5 w-3.5" />
+            <span>Tomógrafo</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleSwitchModality("MRI")}
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+              effectiveModality === "MRI"
+                ? "bg-purple-600 text-white shadow-sm"
+                : "text-slate-400 hover:text-slate-200"
+            }`}
+            title="Cambiar a vista de Resonador Magnético MRI"
+          >
+            <Magnet className="h-3.5 w-3.5" />
+            <span>Resonador</span>
+          </button>
+        </div>
+
         {/* Indicador de Servidor Activo con Link directo a Configuración */}
         <Link
           href="/servers"
@@ -111,20 +188,12 @@ export function TopNavbar() {
           <strong className={`${statusStyles.textColor} font-semibold`}>
             {displayedHost}{displayedPort}
           </strong>
-          <span className="text-slate-400 hidden md:inline">{displayedName}</span>
+          <span className="text-slate-400 hidden lg:inline">{displayedName}</span>
           <span
             className={`text-[10px] px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold ${statusStyles.badgeBg}`}
           >
             {statusStyles.badgeText}
           </span>
-          {currentConfig?.ssh_mode === "legacy" && (
-            <span
-              className="text-[9px] px-1.5 py-0.5 rounded border border-amber-800 bg-amber-950/80 text-amber-300 hidden md:inline-block font-sans font-semibold"
-              title="Protocolos SSH antiguos CT99 activos"
-            >
-              LEGACY
-            </span>
-          )}
           <Server className="w-3.5 h-3.5 text-slate-500 ml-1" />
         </Link>
       </div>

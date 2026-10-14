@@ -9,6 +9,20 @@ import {
   JediCanLogsResponse,
   LogFileSyncStatus,
   HardwareTelemetrySnapshot,
+  MRISummaryResponse,
+  PCFTSummary,
+  PCFTRecord,
+  MRIPrescanValues,
+  MRIScanEvent,
+  MRISessionSummary,
+  MRICoilsSummary,
+  MRICoilEvent,
+  PSDSyserrSummary,
+  PSDSyserrRecord,
+  MRINoiseSummary,
+  MRINoiseRecord,
+  MRIRemoteAccessRecord,
+  MRIImageSeriesRecord,
 } from "@/types"
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
@@ -228,5 +242,114 @@ export async function fetchHardwareSnapshots(serverId?: number, limit = 100): Pr
     cache: "no-store",
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando snapshots de hardware`)
+  return res.json()
+}
+
+
+// 8. Resonador Magnético (MRI) GE LX/Mx 1.5T
+export async function fetchMRISummary(serverId?: number): Promise<{ success: boolean; data: MRISummaryResponse }> {
+  const res = await fetch(buildUrl("/api/v1/mri/summary", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando resumen del Resonador`)
+  return res.json()
+}
+
+export async function fetchMRIThermal(serverId?: number, lines = 100): Promise<{
+  success: boolean
+  data: { summary: PCFTSummary; records: PCFTRecord[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/thermal", { server_id: serverId, lines }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando telemetría térmica`)
+  return res.json()
+}
+
+export async function fetchMRIPrescan(serverId?: number): Promise<{
+  success: boolean
+  data: { last_prescan: MRIPrescanValues; events: MRIScanEvent[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/prescan", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando prescans de resonador`)
+  return res.json()
+}
+
+export async function fetchMRISessions(serverId?: number, lines = 2000): Promise<{
+  success: boolean
+  data: { summary: MRISessionSummary; events: MRIScanEvent[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/sessions", { server_id: serverId, lines }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando sesiones de consola`)
+  return res.json()
+}
+
+export async function fetchMRICoils(serverId?: number): Promise<{
+  success: boolean
+  data: { summary: MRICoilsSummary; events: MRICoilEvent[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/coils", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando bobinas de resonador`)
+  return res.json()
+}
+
+export async function fetchMRIEPICErrors(serverId?: number): Promise<{
+  success: boolean
+  data: { summary: PSDSyserrSummary; records: PSDSyserrRecord[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/epic-errors", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando errores EPIC`)
+  return res.json()
+}
+
+export async function fetchMRINoiseMonitor(serverId?: number): Promise<{
+  success: boolean
+  data: { summary: MRINoiseSummary; records: MRINoiseRecord[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/noise-monitor", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando monitor de ruido RF`)
+  return res.json()
+}
+
+export async function fetchMRIRemoteService(serverId?: number): Promise<{
+  success: boolean
+  data: MRIRemoteAccessRecord[]
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/remote-service", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando auditoría remota`)
+  return res.json()
+}
+
+export async function fetchMRIStorageIMS(serverId?: number): Promise<{
+  success: boolean
+  data: MRIImageSeriesRecord[]
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/storage-ims", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando almacenamiento IMS`)
+  return res.json()
+}
+
+export async function fetchMRIVxWorksCrashes(serverId?: number): Promise<{
+  success: boolean
+  data: { total_dumps: number; files: string[] }
+}> {
+  const res = await fetch(buildUrl("/api/v1/mri/vxworks-crashes", { server_id: serverId }), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error listando excepciones VxWorks`)
   return res.json()
 }

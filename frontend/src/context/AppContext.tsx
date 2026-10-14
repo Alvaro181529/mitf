@@ -2,7 +2,7 @@
 
 import React, { createContext, useContext, useState, useEffect } from "react"
 import { useRouter } from "next/navigation"
-import { ATRECInitialData, ServerConfig } from "@/types"
+import { ATRECInitialData, ServerConfig, EquipmentModality } from "@/types"
 import { fetchActiveServerConfig, fetchServerConfigs, testSSH } from "@/lib/api"
 
 export type ServerConnectionStatus = "connected" | "disconnected" | "saved_db"
@@ -24,6 +24,8 @@ interface AppContextType {
   setSidebarCollapsed: React.Dispatch<React.SetStateAction<boolean>>
   mobileMenuOpen: boolean
   setMobileMenuOpen: React.Dispatch<React.SetStateAction<boolean>>
+  activeModality: EquipmentModality
+  setActiveModality: (modality: EquipmentModality) => void
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined)
@@ -38,6 +40,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [pendingATRECData, setPendingATRECData] = useState<ATRECInitialData | null>(null)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [activeModality, setActiveModalityState] = useState<EquipmentModality>("CT")
 
   const loadServerInfo = async () => {
     try {
@@ -48,8 +51,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (activeRes?.data) {
         setActiveServer(activeRes.data)
         if (activeRes.data.id) {
-          // El servidor está guardado en la base de datos PostgreSQL
           setServerStatus("saved_db")
+        }
+        if (activeRes.data.modality) {
+          setActiveModalityState(activeRes.data.modality)
         }
       }
       if (listRes?.data) {
@@ -84,6 +89,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const found = id ? serverList.find((s) => s.id === id) : activeServer
     if (found?.id) {
       setServerStatus("saved_db")
+      if (found.modality) {
+        setActiveModalityState(found.modality)
+      }
+    }
+  }
+
+  const setActiveModality = (modality: EquipmentModality) => {
+    setActiveModalityState(modality)
+    // Si hay un servidor en la lista que corresponda a esta modalidad, seleccionarlo
+    const matchingServer = serverList.find((s) => (s.modality || "CT") === modality)
+    if (matchingServer) {
+      setSelectedServerId(matchingServer.id)
     }
   }
 
@@ -115,6 +132,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setSidebarCollapsed,
         mobileMenuOpen,
         setMobileMenuOpen,
+        activeModality,
+        setActiveModality,
       }}
     >
       {children}

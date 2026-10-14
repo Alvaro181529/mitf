@@ -238,6 +238,8 @@ export interface SSHTestResponse {
   }
 }
 
+export type EquipmentModality = "CT" | "MRI" | "XR" | "ANGIO" | string
+
 export interface ServerConfig {
   id: number
   name: string
@@ -250,6 +252,7 @@ export interface ServerConfig {
   ssh_mode?: "standard" | "legacy" | string
   remote_log_path: string
   server_port?: string
+  modality?: EquipmentModality
   is_active: boolean
   created_at: string
   updated_at: string
@@ -296,4 +299,179 @@ export interface HardwareTelemetrySnapshot {
   usage_percentage_gantry: number
   rotation_speed_rpm: number
   emergency_stop_triggered: boolean
+}
+
+
+// -------------------------------------------------------------
+// Resonador Magnético (MRI) GE LX/Mx 1.5T
+// -------------------------------------------------------------
+
+export interface PCFTRecord {
+  datetime: string
+  timestamp: string
+  epoch: number
+  temperature_celsius: number
+  fan_status: number
+  shutdown_event: number
+  protection_enabled: number
+  fan_stopped: boolean
+  thermal_warning: boolean
+  thermal_alarm: boolean
+}
+
+export interface PCFTSummary {
+  current_temp_celsius: number
+  min_temp_celsius: number
+  max_temp_celsius: number
+  avg_temp_celsius: number
+  current_fan_status: "ACTIVE" | "STOPPED" | string
+  fan_faults_count: number
+  shutdown_count: number
+  overall_thermal_status: "NORMAL" | "WARNING" | "CRITICAL" | string
+  total_readings: number
+  latest_reading_time?: string
+  recent_records?: PCFTRecord[]
+  anomalies?: PCFTRecord[]
+}
+
+export interface MRIPrescanValues {
+  center_frequency_hz: number
+  center_frequency_mhz: number
+  calculated_tesla: number
+  transmit_gain_db: number
+  analog_receive_gain_db: number
+  digital_receive_gain_db: number
+  x_shim: number
+  y_shim: number
+  z_shim: number
+  receiver_noise_std_dev?: number[]
+  avg_noise_std_dev: number
+}
+
+export interface MRIScanEvent {
+  timestamp: string
+  date: string
+  event_type: "NEW_PATIENT" | "LOAD_PROTOCOL" | "PSD_SELECT" | "COIL_SELECT" | "PRESCAN" | "SCAN_START" | "SCAN_STOP" | "END_EXAM" | string
+  protocol_name?: string
+  anatomical_site?: string
+  psd_name?: string
+  coil_name?: string
+  coil_code?: string
+  prescan?: MRIPrescanValues
+  sequence_number?: number
+  scanned_images?: number
+  reconned_images?: number
+  status?: number
+  message?: string
+}
+
+export interface MRISessionSummary {
+  total_patients_examined: number
+  total_protocols_loaded: number
+  total_scans_executed: number
+  successful_scans: number
+  failed_scans: number
+  last_prescan: MRIPrescanValues
+  active_psd: string
+  active_coil: string
+  recent_events?: MRIScanEvent[]
+}
+
+export interface MRICoilEvent {
+  datetime: string
+  timestamp?: string
+  epoch: number
+  connector: "TOP" | "BOTTOM" | "A" | "B" | string
+  status: "OUT" | "IN" | "ID" | "VALID" | string
+  bte?: string
+  bte_serial_id?: string
+  coil_id?: string
+  coil_model?: string
+  is_validated: boolean
+  is_connected: boolean
+}
+
+export interface MRICoilsSummary {
+  active_coils_by_port: Record<string, string>
+  total_events: number
+  validations_count: number
+  faults_detected: string[]
+  recent_events?: MRICoilEvent[]
+}
+
+export interface PSDSyserrRecord {
+  timestamp: string
+  epoch: number
+  fse_release: string
+  compiler_version: string
+  source_file: string
+  line_number: number
+  error_code: number
+  variable_name: string
+  message: string
+  clinical_impact: string
+}
+
+export interface PSDSyserrSummary {
+  total_errors: number
+  unique_variables: number
+  top_failing_cvs: Record<string, number>
+  critical_impact_cvs: string[]
+  recent_errors?: PSDSyserrRecord[]
+}
+
+export interface MRINoiseRecord {
+  datetime: string
+  timestamp?: string
+  event: string
+  thresholds: string[]
+  counters: string[]
+  differences: string[]
+  has_rf_interference: boolean
+}
+
+export interface MRINoiseSummary {
+  total_checks: number
+  rf_interference_count: number
+  faraday_cage_shielding: "INTEGRITY_VERIFIED" | "LEAK_DETECTED" | string
+  recent_records?: MRINoiseRecord[]
+}
+
+export interface MRIRemoteAccessRecord {
+  datetime: string
+  display: string
+  client_ip: string
+  request_command: string
+  tool_category: string
+  tool_description: string
+}
+
+export interface MRIImageSeriesRecord {
+  datetime: string
+  frames_count: number
+  frame_size_bytes: number
+  total_bytes: number
+  storage_pool: string
+}
+
+export interface MRISummaryResponse {
+  modality: "MRI"
+  scanner_model: string
+  software_release: string
+  static_field_tesla: number
+  larmor_frequency_mhz: number
+  overall_status: "OPTIMAL" | "WARNING" | "CRITICAL" | string
+  thermal_cabinet: PCFTSummary
+  active_coils: Record<string, string>
+  faraday_shielding: string
+  rf_interference_alerts: number
+  total_patients_examined: number
+  total_scans_executed: number
+  successful_scans: number
+  last_prescan: MRIPrescanValues
+  epic_sequence_errors_count: number
+  top_failing_cvs: Record<string, number>
+  recent_remote_operations: number
+  timestamp: string
+  server_info?: Record<string, any>
 }
