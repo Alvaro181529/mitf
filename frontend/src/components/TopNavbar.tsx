@@ -181,25 +181,29 @@ export function TopNavbar() {
   const headerInfo = getHeaderInfo()
 
   return (
-    <header className="sticky top-0 z-30 h-16 w-full border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md px-4 sm:px-6 lg:px-8 flex items-center justify-between">
-      <div className="flex items-center gap-3">
+    <header className="sticky top-0 z-30 h-16 w-full border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4 overflow-hidden">
+      {/* Columna Izquierda: Botón Mobile + Título y Descripción con truncado elástico */}
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
         {/* Toggle mobile sidebar */}
         <button
           type="button"
           onClick={() => setMobileMenuOpen(true)}
-          className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-slate-800"
+          className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-slate-800 shrink-0"
           title="Abrir menú"
         >
           <Menu className="h-5 w-5" />
         </button>
 
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-base sm:text-lg font-bold text-slate-100">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+            <h1
+              className="text-sm sm:text-base lg:text-lg font-bold text-slate-100 truncate"
+              title={headerInfo.title}
+            >
               {headerInfo.title}
             </h1>
             <span
-              className={`text-[10px] px-2 py-0.5 rounded font-mono font-semibold border ${
+              className={`text-[9px] sm:text-[10px] px-1.5 sm:px-2 py-0.5 rounded font-mono font-semibold border shrink-0 ${
                 effectiveModality === "MRI"
                   ? "bg-purple-950/80 text-purple-300 border-purple-800/80"
                   : "bg-cyan-950/80 text-cyan-300 border-cyan-800/80"
@@ -208,15 +212,19 @@ export function TopNavbar() {
               {effectiveModality}
             </span>
           </div>
-          <p className="text-xs text-slate-400 hidden sm:block">
+          <p
+            className="text-[11px] sm:text-xs text-slate-400 truncate hidden sm:block"
+            title={headerInfo.desc}
+          >
             {headerInfo.desc}
           </p>
         </div>
       </div>
 
-      <div className="flex items-center gap-2 sm:gap-3">
+      {/* Columna Derecha: Switcher + Indicador de Servidor */}
+      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
         {/* Switcher Rápido de Modalidad en el Header */}
-        <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5">
+        <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5 shrink-0">
           <button
             type="button"
             onClick={() => handleSwitchModality("CT")}
@@ -248,21 +256,21 @@ export function TopNavbar() {
         {/* Indicador de Servidor Activo con Link directo a Configuración */}
         <Link
           href="/servers"
-          className={`flex items-center gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm`}
-          title={`Servidor: ${displayedHost}${displayedPort} (${statusStyles.label}) - Clic para gestionar servidores SSH`}
+          className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
+          title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label}) - Clic para gestionar servidores SSH`}
         >
-          <span className={`h-2 w-2 rounded-full animate-pulse ${statusStyles.dotColor}`} />
-          <span className="hidden sm:inline text-slate-400">Servidor:</span>
-          <strong className={`${statusStyles.textColor} font-semibold`}>
+          <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
+          <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
+          <strong className={`${statusStyles.textColor} font-semibold truncate`}>
             {displayedHost}{displayedPort}
           </strong>
-          <span className="text-slate-400 hidden lg:inline">{displayedName}</span>
+          <span className="text-slate-400 hidden xl:inline truncate max-w-[120px]">{displayedName}</span>
           <span
-            className={`text-[10px] px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold ${statusStyles.badgeBg}`}
+            className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
           >
             {statusStyles.badgeText}
           </span>
-          <Server className="w-3.5 h-3.5 text-slate-500 ml-1" />
+          <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
         </Link>
       </div>
     </header>
