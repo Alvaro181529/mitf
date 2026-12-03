@@ -14,6 +14,9 @@ import {
   AlertTriangle, 
   ShieldCheck, 
   Wrench,
+  BedDouble,
+  Cpu,
+  Bug,
   LucideIcon 
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
@@ -129,6 +132,20 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
         description: "Campo B0, Larmor 63.88MHz, Criogenia y Estado Global",
       },
       {
+        href: "/mri/hardware",
+        label: "Imán, UTNS & Hardware",
+        shortLabel: "Imán & HW",
+        icon: Cpu,
+        description: "Campo 15,000G (1.5T), placa UTNS, gradientes Type 2 y MRconfig.cfg",
+      },
+      {
+        href: "/mri/autotable",
+        label: "Mesa Paciente (AutoTable)",
+        shortLabel: "Mesa Paciente",
+        icon: BedDouble,
+        description: "Monitoreo de estado de camilla, ciclos de encendido e interlocks",
+      },
+      {
         href: "/mri/thermal",
         label: "Gabinete Térmico & Fan",
         shortLabel: "Térmica PCFT",
@@ -162,6 +179,20 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
         shortLabel: "Ruido TNS",
         icon: ShieldCheck,
         description: "Monitoreo continuo de apantallamiento RF tns.log",
+      },
+      {
+        href: "/logs",
+        label: "Visor de Logs MRI",
+        shortLabel: "Logs Ermes MRI",
+        icon: FileText,
+        description: "gesys_lx-mr.log: Multicoil Bias, Prescan y contadores",
+      },
+      {
+        href: "/mri/crashes",
+        label: "Crashes & Stack Traces",
+        shortLabel: "Crashes SCP",
+        icon: Bug,
+        description: "traceSCexception*, vxExLg-* y volcados core.dbwserver.*",
       },
       {
         href: "/mri/service",

@@ -199,8 +199,9 @@ export function InteractiveMap({ serverId }: InteractiveMapProps) {
 
                   {/* Último error o alertas */}
                   {comp.latest_error && (
-                    <div className="text-[11px] text-rose-300/90 bg-rose-950/30 p-2 rounded border border-rose-900/40 line-clamp-2">
-                      ⚠️ {comp.latest_error}
+                    <div className="flex items-start gap-1.5 text-[11px] text-rose-300/90 bg-rose-950/30 p-2 rounded border border-rose-900/40 line-clamp-2">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0 mt-0.5" />
+                      <span>{comp.latest_error}</span>
                     </div>
                   )}
 

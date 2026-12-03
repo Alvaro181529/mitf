@@ -34,6 +34,30 @@ type GELogRecord struct {
 	GantryRevolutions string `json:"gantry_revolutions,omitempty"`
 	TubeTemperature   string `json:"tube_temperature,omitempty"`
 	Message           string `json:"message"`
+	// Campos enriquecidos para Resonancia Magnética (MRI)
+	ModalityTag       string `json:"modality_tag,omitempty"`
+	MRICategory       string `json:"mri_category,omitempty"`
+	MulticoilChannel  string `json:"multicoil_channel,omitempty"`
+	MulticoilCurrent  string `json:"multicoil_current,omitempty"`
+	MulticoilMask     string `json:"multicoil_mask,omitempty"`
+	PrescanStatus     string `json:"prescan_status,omitempty"`
+	SuccessfulScans   *int   `json:"successful_scans,omitempty"`
+	FailedScans       *int   `json:"failed_scans,omitempty"`
+}
+
+// MRILogStats resume los eventos críticos detectados en gesys_lx-mr.log.
+type MRILogStats struct {
+	TotalRecords         int    `json:"total_records"`
+	CriticalCount        int    `json:"critical_count"`
+	WarningCount         int    `json:"warning_count"`
+	InfoCount            int    `json:"info_count"`
+	MulticoilFaultsCount int    `json:"multicoil_faults_count"`
+	PrescanFailuresCount int    `json:"prescan_failures_count"`
+	TableInterlocksCount int    `json:"table_interlocks_count"`
+	ScanCounterEvents    int    `json:"scan_counter_events"`
+	TotalSuccessfulScans int    `json:"total_successful_scans"`
+	TotalFailedScans     int    `json:"total_failed_scans"`
+	LastSoftwareVersion  string `json:"last_software_version,omitempty"`
 }
 
 // Expresiones regulares precompiladas para optimizar el rendimiento sin recompilación
@@ -52,6 +76,11 @@ var (
 	reMasAccumulated    = regexp.MustCompile(`(?i)(?:reports\s+a\s+total\s+of\s+([\d\.]+)\s*ma\*?s|mAs\s*(?:Accumulated)?\s*:\s*([\d\.]+))`)
 	reGantryRevolutions = regexp.MustCompile(`(?i)Total\s+No\.\s+of\s+Gantry\s+Revolutions\s*:\s*(\d+)`)
 	reTubeTemp          = regexp.MustCompile(`(?i)Tube\s+temperature\s+.*?([\d\.]+)\s*degrees\s+Celsius`)
+	reMRMulticoilChannel = regexp.MustCompile(`(?i)(MCD\d+\s+Channel\s+\d+\s+of\s+\d+)`)
+	reMRMulticoilVal     = regexp.MustCompile(`(?i)Value:\s*([\d\.]+\s*mA)\s+Limit:\s*([\d\.]+\s*mA)`)
+	reMRFailedMask       = regexp.MustCompile(`(?i)Mask\s+of\s+failed\s+channels:\s*(0x[0-9a-fA-F]+)`)
+	reMRScanCounters     = regexp.MustCompile(`(?i)No\s+of\s+Successful\s+Scan\s*=\s*(\d+)\s*,\s*No\s+of\s+Failed\s+Scan\s*=\s*(\d+)`)
+	reMRSystemUpSW       = regexp.MustCompile(`(?i)System\s+Up\.\s+sw=([^\s]+)`)
 
 	// Regex para detectar fechas estándar (ej: "Mon Sep 14 17:11:27 2026" o "Thu Sep  3 16:25:00 2026")
 	reDate = regexp.MustCompile(`(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4}`)
@@ -220,7 +249,7 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 		for j := len(fields0) - 1; j >= 0; j-- {
 			val := strings.TrimSpace(fields0[j])
 			if rec.SeverityCode == 0 {
-				if sCode, err := strconv.Atoi(val); err == nil && sCode >= 1 && sCode <= 4 {
+				if sCode, err := strconv.Atoi(val); err == nil && ((sCode >= 1 && sCode <= 4) || sCode == 6) {
 					rec.SeverityCode = sCode
 					rec.Severity = MapSeverity(sCode)
 					continue
@@ -363,5 +392,120 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 
 	rec.Message = strings.Join(nonMetaLines, " ")
 
+	// Detección y enriquecimiento para Resonancia Magnética (MRI)
+	isMRI := rec.Host == "lx-mr" || strings.Contains(rec.Message, "Multicoil") || strings.Contains(rec.Message, "Prescan") || strings.Contains(rec.Message, "GradCoil")
+	if isMRI {
+		rec.ModalityTag = "MRI"
+		// En GE Signa LX/Mx (gesys_lx-mr.log), los códigos raw de severidad se invierten respecto a CT99:
+		// 1 = Error/Crítico (Hard), 2 = Advertencia (Soft), 4 = Info/Aviso, 6 = Alerta de Sistema (geSyslogd)
+		switch rec.SeverityCode {
+		case 1:
+			rec.SeverityCode = 3
+			rec.Severity = "Pri/Hard"
+		case 2:
+			rec.SeverityCode = 2
+			rec.Severity = "Pri/Soft"
+		case 4:
+			rec.SeverityCode = 1
+			rec.Severity = "Info"
+		case 6:
+			rec.SeverityCode = 2
+			rec.Severity = "Pri/Soft"
+		}
+	} else if strings.Contains(rec.Host, "ct99") || strings.Contains(rec.Message, "Tube") || strings.Contains(rec.Message, "Gantry") {
+		rec.ModalityTag = "CT"
+	}
+
+	// 1. Fallo de polarización de multicoil (Multicoil Bias Fault Detected - Open Circuit)
+	if strings.Contains(rec.Message, "Multicoil Bias Fault") {
+		rec.ModalityTag = "MRI"
+		rec.MRICategory = "MULTICOIL_BIAS_FAULT"
+		rec.Severity = "Pri/Hard"
+		rec.SeverityCode = 3
+		if m := reMRMulticoilChannel.FindStringSubmatch(rec.Message); len(m) > 1 {
+			rec.MulticoilChannel = strings.TrimSpace(m[1])
+		}
+		if m := reMRMulticoilVal.FindStringSubmatch(rec.Message); len(m) > 2 {
+			rec.MulticoilCurrent = fmt.Sprintf("%s (Límite: %s)", strings.TrimSpace(m[1]), strings.TrimSpace(m[2]))
+		}
+		if m := reMRFailedMask.FindStringSubmatch(rec.Message); len(m) > 1 {
+			rec.MulticoilMask = strings.TrimSpace(m[1])
+		}
+	}
+
+	// 2. Fallo de módulo de prescan o camilla no alineada
+	if strings.Contains(rec.Message, "Table not at scan plane") {
+		rec.ModalityTag = "MRI"
+		rec.MRICategory = "TABLE_INTERLOCK"
+		rec.PrescanStatus = "TABLE_NOT_AT_SCAN_PLANE"
+		if rec.SeverityCode < 2 {
+			rec.SeverityCode = 2
+			rec.Severity = "Pri/Soft"
+		}
+	} else if strings.Contains(rec.Message, "Manual Prescan failed") || strings.Contains(rec.Message, "Auto Prescan failed") || strings.Contains(rec.Message, "Prescan failed") {
+		rec.ModalityTag = "MRI"
+		rec.MRICategory = "PRESCAN_FAILURE"
+		rec.PrescanStatus = "PRESCAN_FAILED"
+		rec.SeverityCode = 3
+		rec.Severity = "Pri/Hard"
+	}
+
+	// 3. Contadores de adquisición (No of Successful Scan / Failed Scan)
+	if m := reMRScanCounters.FindStringSubmatch(rec.Message); len(m) > 2 {
+		rec.ModalityTag = "MRI"
+		rec.MRICategory = "SCAN_COUNTERS"
+		succ, _ := strconv.Atoi(m[1])
+		fail, _ := strconv.Atoi(m[2])
+		rec.SuccessfulScans = &succ
+		rec.FailedScans = &fail
+	}
+
+	// 4. Arranque del sistema o modo servicio
+	if rec.MRICategory == "" && isMRI {
+		if strings.Contains(rec.Message, "System Up.") {
+			rec.MRICategory = "SYSTEM_STARTUP"
+		} else if strings.Contains(rec.Message, "GE-Service Mode") {
+			rec.MRICategory = "SERVICE_MODE"
+		}
+	}
+
 	return rec
+}
+
+// ComputeMRILogStats calcula estadísticas consolidadas de eventos MRI sobre los registros parseados.
+func ComputeMRILogStats(records []GELogRecord) MRILogStats {
+	stats := MRILogStats{
+		TotalRecords: len(records),
+	}
+	for _, r := range records {
+		if r.SeverityCode >= 3 {
+			stats.CriticalCount++
+		} else if r.SeverityCode == 2 {
+			stats.WarningCount++
+		} else {
+			stats.InfoCount++
+		}
+
+		switch r.MRICategory {
+		case "MULTICOIL_BIAS_FAULT":
+			stats.MulticoilFaultsCount++
+		case "PRESCAN_FAILURE":
+			stats.PrescanFailuresCount++
+		case "TABLE_INTERLOCK":
+			stats.TableInterlocksCount++
+		case "SCAN_COUNTERS":
+			stats.ScanCounterEvents++
+			if r.SuccessfulScans != nil {
+				stats.TotalSuccessfulScans += *r.SuccessfulScans
+			}
+			if r.FailedScans != nil {
+				stats.TotalFailedScans += *r.FailedScans
+			}
+		case "SYSTEM_STARTUP":
+			if m := reMRSystemUpSW.FindStringSubmatch(r.Message); len(m) > 1 {
+				stats.LastSoftwareVersion = strings.TrimSpace(m[1])
+			}
+		}
+	}
+	return stats
 }

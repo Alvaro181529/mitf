@@ -182,18 +182,42 @@ export interface TicketATREC {
   post_repair_qa: PostRepairQA
 }
 
+export interface MRILogStats {
+  total_records: number
+  critical_count: number
+  warning_count: number
+  info_count: number
+  multicoil_faults_count: number
+  prescan_failures_count: number
+  table_interlocks_count: number
+  scan_counter_events: number
+  total_successful_scans: number
+  total_failed_scans: number
+  last_software_version?: string
+}
+
+export interface LogFileInfo {
+  name: string
+  full_path: string
+  size: string
+  mod_time: string
+}
+
 export interface LogEntry {
   sr_id?: string
   date: string
+  timestamp?: string
+  timestamp_iso?: string
   timestamp_formatted?: string
   timestamp_epoch?: number
+  epoch?: number
   ermes_code: string
   severity: string
   severity_code: number
   host: string
   process: string
   source_file: string
-  source_line: number
+  source_line?: number
   message: string
   device?: string
   serial_number?: string
@@ -201,6 +225,15 @@ export interface LogEntry {
   accumulated_scans?: number
   slice_count?: number
   tube_heat_load?: string
+  // Campos enriquecidos MRI (gesys_lx-mr.log)
+  modality_tag?: string
+  mri_category?: string
+  multicoil_channel?: string
+  multicoil_current?: string
+  multicoil_mask?: string
+  prescan_status?: string
+  successful_scans?: number
+  failed_scans?: number
 }
 
 export interface LogPagination {
@@ -215,7 +248,9 @@ export interface LogPagination {
 export interface PaginatedLogsResponse {
   data: LogEntry[]
   pagination: LogPagination
-  server_info?: ServerInfo
+  server_info?: ServerInfo & { current_file?: string; modality?: string }
+  current_file?: string
+  mri_stats?: MRILogStats
 }
 
 export interface SSHTestResponse {
@@ -454,6 +489,32 @@ export interface MRIImageSeriesRecord {
   storage_pool: string
 }
 
+
+export interface AutoTableRecord {
+  raw_line: string
+  date_code: string
+  datetime: string
+  timestamp: string
+  epoch: number
+  status: "ON" | "OFF" | string
+  duration_previous?: string
+}
+
+export interface AutoTableSummary {
+  site_name: string
+  current_status: "ON" | "OFF" | "UNKNOWN" | string
+  last_event_time: string
+  last_timestamp?: string
+  total_events: number
+  on_events_count: number
+  off_events_count: number
+  total_operating_hours: number
+  last_session_hours: number
+  scan_plane_ready: boolean
+  safety_interlocks: string[]
+  recent_records: AutoTableRecord[]
+}
+
 export interface MRISummaryResponse {
   modality: "MRI"
   scanner_model: string
@@ -472,6 +533,211 @@ export interface MRISummaryResponse {
   epic_sequence_errors_count: number
   top_failing_cvs: Record<string, number>
   recent_remote_operations: number
+  auto_table_status?: string
+  auto_table_site?: string
   timestamp: string
   server_info?: Record<string, any>
+}
+
+
+export interface MRIHardwareBoard {
+  name: string
+  location: string
+  last_seen_date: string
+  subsystem: string
+}
+
+export interface MRIConfigAuditEntry {
+  hwo_file: string
+  source_config_file: string
+  source_mod_time: string
+  changed: boolean
+  status: "MODIFIED" | "VERIFIED" | string
+}
+
+export interface MRIHardwareMagnetSummary {
+  magnet_strength_gauss: number
+  magnet_strength_tesla: number
+  larmor_frequency_mhz: number
+  res_shim_power_sup: number
+  cryo_mode: string
+  governing_body: string
+  utns_board_detected: boolean
+  utns_board_name: string
+  utns_board_slot: string
+  utns_last_seen: string
+  utns_config_override: string
+  total_boards_detected: number
+  gradient_coil_type: number
+  gradient_coil_label: string
+  grad_cont_irms_amps: number
+  gradient_system_delay_us: number
+  max_grad_shim: number
+  gradient_update_time_us: number
+  max_b1_peak: number
+  rf_delay_us: number
+  num_drfs: number
+  max_rf_output_power_body_w: number
+  max_rf_output_power_head_w: number
+  max_rf_energy_body: number
+  max_rf_energy_head: number
+  max_rf_duty_cycle: number
+  pm_full_scale_sar_body: number
+  pm_full_scale_sar_head: number
+  dbdt_normal_limit: number
+  dbdt_first_control_limit: number
+  dbdt_hardware_limit: number
+  iso_vector_z: number
+  table_limit: number
+  recon_processors: number
+  recon_memory: string
+  recon_processor_type: string
+  mr_config_path: string
+  mr_config_last_modified: string
+  mr_config_modified: boolean
+  config_audits: MRIConfigAuditEntry[]
+  hardware_boards: MRIHardwareBoard[]
+}
+export interface MRIMxTraceB1Factor {
+  timestamp: string
+  root_node: string
+  max_b1_ut: number
+  source_file: string
+}
+
+export interface MRIMxTracePrescanRecord {
+  timestamp: string
+  mode: string
+  rf_coil?: string
+  scan_plane?: string
+  channels?: number
+  gradient_coil_type?: number
+  center_frequency_hz: number
+  center_frequency_mhz: number
+  calculated_tesla: number
+  transmit_gain_db: number
+  analog_receive_gain_db: number
+  digital_receive_gain_db: number
+  x_shim: number
+  y_shim: number
+  z_shim: number
+  save_cf: boolean
+  save_tg: boolean
+  save_auto_shim: boolean
+  save_rn: boolean
+  receiver_noise_values?: number[]
+  source_file: string
+}
+
+export interface MRIMxTraceSummary {
+  last_max_b1_ut: number
+  b1_factors: MRIMxTraceB1Factor[]
+  last_valid_prescan?: MRIMxTracePrescanRecord
+  last_rf_coil: string
+  last_scan_plane: string
+  last_channels: number
+  last_gradient_coil_type: number
+  last_receiver_noise: number[]
+  prescan_history: MRIMxTracePrescanRecord[]
+  total_smart_prescan_runs: number
+  hws_gain_events_count: number
+  source_files: string[]
+}
+
+export interface MRIPrescanTelemetryResponse {
+  last_prescan: MRIPrescanValues
+  prescan_source: string
+  scn_source_files: string[]
+  events: MRIScanEvent[]
+  mx_trace: MRIMxTraceSummary
+}
+export interface MRICrashFileEntry {
+  filename: string
+  category: "TRACE_SC_EXCEPTION" | "VXWORKS_EXCEPTION" | "CORE_DUMP" | string
+  size_bytes: number
+  size_human: string
+  mod_time: string
+  epoch?: number
+  process_name?: string
+  signal?: number
+  signal_name?: string
+  pid?: number
+  paired_file?: string
+}
+
+export interface MRIStackFrame {
+  address: string
+  symbol: string
+  offset?: string
+  call_target?: string
+  raw_line: string
+}
+
+export interface MRIVxWorksExceptionDetail {
+  generated_by: string
+  faulted_task: string
+  exception_type: string
+  exception_vector: string
+  program_counter: string
+  machine_state_reg: string
+  data_access_reg: string
+  condition_reg: string
+  dsisr: string
+  nearest_symbol: string
+  stack_trace: MRIStackFrame[]
+  disassembly: string[]
+  suspended_tasks: string[]
+}
+
+export interface MRITraceSectionSummary {
+  name: string
+  line_count: number
+  error_count: number
+}
+
+export interface MRITraceMatchLine {
+  line_number: number
+  section: string
+  content: string
+  is_error: boolean
+}
+
+export interface MRICoreDumpDetail {
+  process_name: string
+  signal: number
+  signal_name: string
+  pid: number
+  crash_time: string
+  epoch: number
+  elf_info: string
+  extracted_strings: string[]
+}
+
+export interface MRICrashFileInspection {
+  filename: string
+  category: "TRACE_SC_EXCEPTION" | "VXWORKS_EXCEPTION" | "CORE_DUMP" | string
+  trace_started_at?: string
+  board_time?: string
+  total_lines: number
+  error_highlights: MRITraceMatchLine[]
+  sections?: MRITraceSectionSummary[]
+  vxworks_detail?: MRIVxWorksExceptionDetail
+  core_dump_info?: MRICoreDumpDetail
+  search_query?: string
+  section_filter?: string
+  search_matches: MRITraceMatchLine[]
+  raw_excerpt: string
+}
+
+export interface MRICrashSummaryResponse {
+  total_files: number
+  trace_sc_exceptions_count: number
+  vxworks_exceptions_count: number
+  core_dumps_count: number
+  latest_crash_time: string
+  top_faulted_task?: string
+  top_exception_type?: string
+  top_nearest_symbol?: string
+  files: MRICrashFileEntry[]
+  recent_vxworks_preview?: MRIVxWorksExceptionDetail
 }

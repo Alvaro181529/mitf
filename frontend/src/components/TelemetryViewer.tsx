@@ -245,8 +245,18 @@ export function TelemetryViewer({ serverId }: TelemetryViewerProps) {
           </span>
           <div className="flex items-center gap-3">
             {activeTab === "jedi-can" && sortField && sortOrder && (
-              <span className="text-blue-400 font-mono text-[11px]">
-                Ordenado por {sortField} ({sortOrder === "asc" ? "▲ Asc" : "▼ Desc"})
+              <span className="text-blue-400 font-mono text-[11px] inline-flex items-center gap-1">
+                Ordenado por {sortField} (
+                {sortOrder === "asc" ? (
+                  <>
+                    <ChevronUp className="w-3 h-3 inline" /> Asc
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="w-3 h-3 inline" /> Desc
+                  </>
+                )}
+                )
               </span>
             )}
             <span>{loading ? "Leyendo stream remoto..." : "Conexión SSH Establecida"}</span>

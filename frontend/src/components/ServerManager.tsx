@@ -29,6 +29,7 @@ import {
   Activity,
   Radio,
   ExternalLink,
+  Lightbulb,
 } from "lucide-react"
 
 // Definición extensible de modalidades de equipos médicos soportados
@@ -205,8 +206,11 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
       const serverMode = res.data?.ssh_mode || "standard"
       const unameOutput = res.data?.server_info || res.raw_output
 
-      const banner = `✓ Conexión SSH exitosa [Capa: ${serverMode.toUpperCase()}] con ${serverUser}@${serverHost}:${serverPort}`
-      const detail = unameOutput ? `\n\n[Diagnóstico de Linux Remoto / Uname]\n${unameOutput}` : ""
+      const banner = `[OK] Conexión SSH exitosa [Capa: ${serverMode.toUpperCase()}] con ${serverUser}@${serverHost}:${serverPort}`
+      const detail = unameOutput ? `
+
+[Diagnóstico de Linux Remoto / Uname]
+${unameOutput}` : ""
 
       setTestOutput(res.message ? `${res.message}${detail}` : `${banner}${detail}`)
     } catch (err: unknown) {
@@ -648,10 +652,13 @@ export function ServerManager({ currentServerId, onServerSelected }: ServerManag
               value={remoteLogPath}
               onChange={(e) => setRemoteLogPath(e.target.value)}
             />
-            <span className="text-[10px] text-slate-400 mt-1 block">
-              {modality === "MRI"
-                ? "💡 Recomendado para Resonador MRI: /home/server/resonador"
-                : "💡 Recomendado para Tomógrafo CT: /home/server/log"}
+            <span className="text-[10px] text-slate-400 mt-1 flex items-center gap-1.5">
+              <Lightbulb className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>
+                {modality === "MRI"
+                  ? "Recomendado para Resonador MRI: /home/server/resonador"
+                  : "Recomendado para Tomógrafo CT: /home/server/log"}
+              </span>
             </span>
           </div>
 

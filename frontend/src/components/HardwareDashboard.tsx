@@ -17,6 +17,7 @@ import {
   XCircle,
   RefreshCw,
   Zap,
+  ArrowRight,
 } from "lucide-react"
 
 export const TSM_DEFAULT_PROCESSES: Record<number, string[]> = {
@@ -190,9 +191,11 @@ export function HardwareDashboard({ serverId }: HardwareDashboardProps) {
               <span className="text-xs text-slate-400">Ciclos de Calentamiento</span>
               <Link
                 href="/warmup"
-                className="inline-flex items-center gap-1 text-xs text-amber-400 hover:text-amber-300 font-medium transition-colors"
+                className="inline-flex items-center gap-1.5 text-xs text-amber-400 hover:text-amber-300 font-medium transition-colors"
               >
-                <Flame className="w-3.5 h-3.5 text-amber-500" /> Ver Rutinas Warm-up →
+                <Flame className="w-3.5 h-3.5 text-amber-500" />
+                <span>Ver Rutinas Warm-up</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </Link>
             </div>
           </CardContent>

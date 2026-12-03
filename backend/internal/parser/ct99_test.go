@@ -180,3 +180,82 @@ EN 102
 		t.Errorf("Registro 2 falló validación: %+v", records[1])
 	}
 }
+
+
+func TestParseMRILogRecord(t *testing.T) {
+	sample := `
+SR 339
+1786005406	1	1	Thu Aug  6 08:36:46 2026	2252301	1
+	lx-mr	NSP
+SCP:DCB		818
+Multicoil Bias Fault Detected - Open Circuit.
+Try re-seating all coil connectors. 
+MCD1    Channel 3 of 16, counting from 1
+Value: 135 mA    Limit: 198 mA
+Mask of failed channels: 0x1c
+Ch 1-8 : Legacy MC Conn
+EN 339
+
+SR 150
+1785873751	0	1	Tue Aug  4 20:02:31 2026	2224727	1
+	lx-mr	psc
+PscMainControl.cc		1319
+Unable to start prescan! Table not at scan plane.
+EN 150
+
+SR 148
+1785506618	0	1	Fri Jul 31 14:03:38 2026	2224666	1
+	lx-mr	psc
+PscMainControl.cc		1355
+Auto Prescan failed, Asynchronous stop scan.
+EN 148
+
+SR 153
+1784039109	0	1	Tue Jul 14 14:25:09 2026	2218650	4
+	lx-mr	scn
+ExamManager.c		537
+Scn: No of Successful Scan = 12 , No of Failed Scan = 1
+EN 153
+`
+	records, err := ParseCT99String(sample, 0)
+	if err != nil {
+		t.Fatalf("Error inesperado: %v", err)
+	}
+
+	if len(records) != 4 {
+		t.Fatalf("Se esperaban 4 registros MRI, obtenidos %d", len(records))
+	}
+
+	r1 := records[0]
+	if r1.ModalityTag != "MRI" || r1.MRICategory != "MULTICOIL_BIAS_FAULT" || r1.SeverityCode != 3 {
+		t.Errorf("Multicoil Bias Fault mal parseado: %+v", r1)
+	}
+	if r1.MulticoilMask != "0x1c" {
+		t.Errorf("MulticoilMask esperado 0x1c, obtenido %s", r1.MulticoilMask)
+	}
+
+	r2 := records[1]
+	if r2.MRICategory != "TABLE_INTERLOCK" || r2.PrescanStatus != "TABLE_NOT_AT_SCAN_PLANE" {
+		t.Errorf("Table interlock mal parseado: %+v", r2)
+	}
+
+	r3 := records[2]
+	if r3.MRICategory != "PRESCAN_FAILURE" || r3.SeverityCode != 3 {
+		t.Errorf("Prescan failure mal parseado: %+v", r3)
+	}
+
+	r4 := records[3]
+	if r4.MRICategory != "SCAN_COUNTERS" || r4.SeverityCode != 1 || r4.SuccessfulScans == nil || *r4.SuccessfulScans != 12 || *r4.FailedScans != 1 {
+		t.Errorf("Scan counters mal parseados: %+v", r4)
+	}
+
+	stats := ComputeMRILogStats(records)
+	if stats.MulticoilFaultsCount != 1 || stats.PrescanFailuresCount != 1 || stats.TableInterlocksCount != 1 || stats.TotalSuccessfulScans != 12 || stats.TotalFailedScans != 1 {
+		t.Errorf("ComputeMRILogStats incorrecto: %+v", stats)
+	}
+
+	filtered := ApplyFilters(records, FilterOptions{Category: "MULTICOIL_BIAS_FAULT"})
+	if len(filtered) != 1 {
+		t.Errorf("Filtro Category esperaba 1 registro, obtuvo %d", len(filtered))
+	}
+}

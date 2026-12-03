@@ -57,6 +57,8 @@ services:
     profiles:
       - with-db
     restart: unless-stopped
+    ports:
+      - 5432:5432
     network_mode: "host"
     environment:
       - POSTGRES_USER=postgres

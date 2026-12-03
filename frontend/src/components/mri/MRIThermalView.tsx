@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState, useEffect, useCallback } from "react"
-import { Thermometer, ShieldAlert, CheckCircle2, RefreshCw, Flame, Info } from "lucide-react"
+import { Thermometer, ShieldAlert, CheckCircle2, RefreshCw, Flame, Info, AlertTriangle } from "lucide-react"
 import { PCFTSummary, PCFTRecord } from "@/types"
 import { fetchMRIThermal } from "@/lib/api"
 import { MRIHeader } from "./MRIHeader"
@@ -173,7 +173,10 @@ export function MRIThermalView({ serverId }: MRIThermalViewProps) {
                   <td className="p-3 text-slate-400">{r.protection_enabled}</td>
                   <td className="p-3">
                     {r.fan_stopped ? (
-                      <span className="text-rose-400 font-semibold">⚠️ Ventilador detenido: peligro de sobrecalentamiento de gradientes</span>
+                      <span className="text-rose-400 font-semibold inline-flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        Ventilador detenido: peligro de sobrecalentamiento de gradientes
+                      </span>
                     ) : r.temperature_celsius >= 29 ? (
                       <span className="text-amber-400 font-semibold">Temperatura elevada en gabinete electrónico</span>
                     ) : (

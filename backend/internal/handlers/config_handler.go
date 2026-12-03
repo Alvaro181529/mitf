@@ -23,6 +23,17 @@ func NewConfigHandler(repo *database.DBRepository) *ConfigHandler {
 	return &ConfigHandler{repo: repo}
 }
 
+func (h *ConfigHandler) getRepo() *database.DBRepository {
+	if h.repo != nil && h.repo.GetDB() != nil && h.repo.GetDB().Ping() == nil {
+		return h.repo
+	}
+	repo := database.GetRepository()
+	if repo != nil {
+		h.repo = repo
+	}
+	return h.repo
+}
+
 func (h *ConfigHandler) getDefaultConfig() *database.ServerConfig {
 	return &database.ServerConfig{
 		ID:               1,
@@ -123,7 +134,8 @@ func (h *ConfigHandler) ConfigsRouter(w http.ResponseWriter, r *http.Request) {
 // ListConfigs lista todas las configuraciones almacenadas.
 // GET /api/v1/configs
 func (h *ConfigHandler) ListConfigs(w http.ResponseWriter, r *http.Request) {
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		def := h.getDefaultConfig()
 		sendJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "success",
@@ -134,7 +146,7 @@ func (h *ConfigHandler) ListConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	configs, err := h.repo.GetAll()
+	configs, err := repo.GetAll()
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"status":  "error",
@@ -154,7 +166,8 @@ func (h *ConfigHandler) ListConfigs(w http.ResponseWriter, r *http.Request) {
 // GetActiveConfig devuelve la configuración que está en uso actualmente.
 // GET /api/v1/configs/active
 func (h *ConfigHandler) GetActiveConfig(w http.ResponseWriter, r *http.Request) {
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		sendJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "success",
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
@@ -163,7 +176,7 @@ func (h *ConfigHandler) GetActiveConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	active, err := h.repo.GetActive()
+	active, err := repo.GetActive()
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"status":  "error",
@@ -186,7 +199,8 @@ func (h *ConfigHandler) GetActiveConfig(w http.ResponseWriter, r *http.Request) 
 // GetConfigByID obtiene una configuración específica por ID.
 // GET /api/v1/configs/{id}
 func (h *ConfigHandler) GetConfigByID(w http.ResponseWriter, r *http.Request, id int64) {
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		if id == 1 {
 			sendJSON(w, http.StatusOK, map[string]interface{}{
 				"status":    "success",
@@ -202,7 +216,7 @@ func (h *ConfigHandler) GetConfigByID(w http.ResponseWriter, r *http.Request, id
 		return
 	}
 
-	cfg, err := h.repo.GetByID(id)
+	cfg, err := repo.GetByID(id)
 	if err != nil {
 		sendJSON(w, http.StatusNotFound, map[string]interface{}{
 			"status":  "error",
@@ -240,7 +254,8 @@ func (h *ConfigHandler) CreateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		input.ID = 1
 		input.CreatedAt = time.Now().UTC()
 		input.UpdatedAt = time.Now().UTC()
@@ -253,7 +268,7 @@ func (h *ConfigHandler) CreateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, err := h.repo.Create(&input)
+	created, err := repo.Create(&input)
 	if err != nil {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"status":  "error",
@@ -292,7 +307,8 @@ func (h *ConfigHandler) UpdateConfig(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		input.ID = id
 		input.UpdatedAt = time.Now().UTC()
 		sendJSON(w, http.StatusOK, map[string]interface{}{
@@ -304,7 +320,7 @@ func (h *ConfigHandler) UpdateConfig(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 
-	updated, err := h.repo.Update(id, &input)
+	updated, err := repo.Update(id, &input)
 	if err != nil {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"status":  "error",
@@ -324,7 +340,8 @@ func (h *ConfigHandler) UpdateConfig(w http.ResponseWriter, r *http.Request, id 
 // DeleteConfig elimina una configuración por ID de PostgreSQL.
 // DELETE /api/v1/configs/{id}
 func (h *ConfigHandler) DeleteConfig(w http.ResponseWriter, r *http.Request, id int64) {
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		sendJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "success",
 			"message":   fmt.Sprintf("Configuración %d eliminada (en memoria)", id),
@@ -333,7 +350,7 @@ func (h *ConfigHandler) DeleteConfig(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 
-	if err := h.repo.Delete(id); err != nil {
+	if err := repo.Delete(id); err != nil {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"status":  "error",
 			"message": err.Error(),
@@ -351,7 +368,8 @@ func (h *ConfigHandler) DeleteConfig(w http.ResponseWriter, r *http.Request, id 
 // ActivateConfig marca la configuración como activa y conmuta las conexiones SSH inmediatamente.
 // POST /api/v1/configs/{id}/activate
 func (h *ConfigHandler) ActivateConfig(w http.ResponseWriter, r *http.Request, id int64) {
-	if h.repo == nil {
+	repo := h.getRepo()
+	if repo == nil {
 		def := h.getDefaultConfig()
 		sendJSON(w, http.StatusOK, map[string]interface{}{
 			"status":    "success",
@@ -362,7 +380,7 @@ func (h *ConfigHandler) ActivateConfig(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 
-	active, err := h.repo.SetActive(id)
+	active, err := repo.SetActive(id)
 	if err != nil {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"status":  "error",

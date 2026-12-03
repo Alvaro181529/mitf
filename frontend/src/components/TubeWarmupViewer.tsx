@@ -25,6 +25,7 @@ import {
   Activity,
   History,
   Timer,
+  ArrowRight,
 } from "lucide-react"
 
 type RoutineSortField =
@@ -298,9 +299,10 @@ export function TubeWarmupViewer({ serverId, onAutoFillATREC }: TubeWarmupViewer
                 variant="outline"
                 size="sm"
                 onClick={() => setActiveTab("skipped")}
-                className="shrink-0 border-amber-600/40 text-amber-300 hover:bg-amber-950/50 text-xs"
+                className="shrink-0 border-amber-600/40 text-amber-300 hover:bg-amber-950/50 text-xs gap-1.5"
               >
-                Revisar Auditoría →
+                <span>Revisar Auditoría</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </Button>
             </div>
           )}
@@ -339,8 +341,18 @@ export function TubeWarmupViewer({ serverId, onAutoFillATREC }: TubeWarmupViewer
                   <span>Ciclos Registrados en gesys_ct99.log (dailyPrepRx)</span>
                   <div className="flex items-center gap-3">
                     {sortField && sortOrder && (
-                      <span className="text-amber-400 font-mono text-[11px] font-normal">
-                        Ordenado por {sortField} ({sortOrder === "asc" ? "▲ Asc" : "▼ Desc"})
+                      <span className="text-amber-400 font-mono text-[11px] font-normal inline-flex items-center gap-1">
+                        Ordenado por {sortField} (
+                        {sortOrder === "asc" ? (
+                          <>
+                            <ChevronUp className="w-3 h-3 inline" /> Asc
+                          </>
+                        ) : (
+                          <>
+                            <ChevronDown className="w-3 h-3 inline" /> Desc
+                          </>
+                        )}
+                        )
                       </span>
                     )}
                     <span className="text-xs font-mono font-normal text-slate-400">
@@ -471,8 +483,9 @@ export function TubeWarmupViewer({ serverId, onAutoFillATREC }: TubeWarmupViewer
                         <td className="px-4 py-3 text-slate-300">
                           <div>{routine.start_time}</div>
                           {routine.end_time && (
-                            <div className="text-[11px] text-slate-400">
-                              → {routine.end_time}
+                            <div className="text-[11px] text-slate-400 flex items-center gap-1">
+                              <ArrowRight className="w-3 h-3 text-slate-500" />
+                              <span>{routine.end_time}</span>
                             </div>
                           )}
                         </td>
@@ -495,7 +508,11 @@ export function TubeWarmupViewer({ serverId, onAutoFillATREC }: TubeWarmupViewer
                           {routine.duration_seconds > 0 ? `${routine.duration_seconds} seg` : "-"}
                         </td>
                         <td className="px-4 py-3 text-slate-400 text-[11px]">
-                          {routine.start_ermes_code} → {routine.end_ermes_code}
+                          <span className="flex items-center gap-1">
+                            {routine.start_ermes_code}
+                            <ArrowRight className="w-3 h-3 text-slate-500" />
+                            {routine.end_ermes_code}
+                          </span>
                         </td>
                       </tr>
                     ))}

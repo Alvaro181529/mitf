@@ -1078,3 +1078,539 @@ func ParseIMSStateContent(content string) []MRIImageSeriesRecord {
 
 	return records
 }
+
+
+// ============================================================================
+// 8. AutoTable (Mesa del Paciente MRI - AutoTable.log)
+// ============================================================================
+
+// AutoTableRecord representa un cambio de estado en la mesa del paciente del resonador.
+type AutoTableRecord struct {
+	RawLine          string    `json:"raw_line"`
+	DateCode         string    `json:"date_code"`
+	DateTime         string    `json:"datetime"`
+	Timestamp        time.Time `json:"timestamp"`
+	Epoch            int64     `json:"epoch"`
+	Status           string    `json:"status"` // "ON" u "OFF"
+	DurationPrevious string    `json:"duration_previous,omitempty"`
+}
+
+// AutoTableSummary consolida la telemetría e historial de la mesa del paciente.
+type AutoTableSummary struct {
+	SiteName            string            `json:"site_name"`
+	CurrentStatus       string            `json:"current_status"` // "ON", "OFF", "UNKNOWN"
+	LastEventTime       string            `json:"last_event_time"`
+	LastTimestamp       *time.Time        `json:"last_timestamp,omitempty"`
+	TotalEvents         int               `json:"total_events"`
+	OnEventsCount       int               `json:"on_events_count"`
+	OffEventsCount      int               `json:"off_events_count"`
+	TotalOperatingHours float64           `json:"total_operating_hours"`
+	LastSessionHours    float64           `json:"last_session_hours"`
+	ScanPlaneReady      bool              `json:"scan_plane_ready"`
+	SafetyInterlocks    []string          `json:"safety_interlocks"`
+	RecentRecords       []AutoTableRecord `json:"recent_records"`
+}
+
+var (
+	autoTableSiteRegex = regexp.MustCompile(`(?i)^\s*SITE\s*:\s*(.+)`)
+	autoTableLineRegex = regexp.MustCompile(`(?i)^\s*(\d{6})\s+([A-Za-z]{3}\s+[A-Za-z]{3}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+STATUS\s*:\s*(ON|OFF)`)
+)
+
+// ParseAutoTableContent procesa el log de la mesa del paciente AutoTable.log.
+func ParseAutoTableContent(content string) ([]AutoTableRecord, AutoTableSummary) {
+	var records []AutoTableRecord
+	summary := AutoTableSummary{
+		CurrentStatus:    "UNKNOWN",
+		SafetyInterlocks: []string{},
+		RecentRecords:    []AutoTableRecord{},
+	}
+
+	if strings.TrimSpace(content) == "" {
+		return records, summary
+	}
+
+	scanner := bufio.NewScanner(strings.NewReader(content))
+	var prevTimestamp *time.Time
+	var prevStatus string
+	var totalOperatingSeconds float64
+	var lastSessionSeconds float64
+
+	for scanner.Scan() {
+		line := scanner.Text()
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+
+		if match := autoTableSiteRegex.FindStringSubmatch(line); len(match) > 1 {
+			summary.SiteName = strings.TrimSpace(match[1])
+			continue
+		}
+
+		if match := autoTableLineRegex.FindStringSubmatch(line); len(match) > 3 {
+			dateCode := match[1]
+			dateTimeStr := match[2]
+			status := strings.ToUpper(match[3])
+
+			parsedTime, _ := parseMRIDateTime(dateTimeStr)
+			epoch := parsedTime.Unix()
+
+			var durationStr string
+			if prevTimestamp != nil && !parsedTime.IsZero() {
+				diff := parsedTime.Sub(*prevTimestamp)
+				if diff > 0 {
+					hours := int(diff.Hours())
+					mins := int(diff.Minutes()) % 60
+					if hours > 24 {
+						days := hours / 24
+						durationStr = fmt.Sprintf("%dd %dh", days, hours%24)
+					} else if hours > 0 {
+						durationStr = fmt.Sprintf("%dh %dm", hours, mins)
+					} else {
+						durationStr = fmt.Sprintf("%dm", mins)
+					}
+
+					if prevStatus == "ON" {
+						totalOperatingSeconds += diff.Seconds()
+						lastSessionSeconds = diff.Seconds()
+					}
+				}
+			}
+
+			rec := AutoTableRecord{
+				RawLine:          line,
+				DateCode:         dateCode,
+				DateTime:         dateTimeStr,
+				Timestamp:        parsedTime,
+				Epoch:            epoch,
+				Status:           status,
+				DurationPrevious: durationStr,
+			}
+
+			records = append(records, rec)
+			tCopy := parsedTime
+			prevTimestamp = &tCopy
+			prevStatus = status
+
+			summary.TotalEvents++
+			if status == "ON" {
+				summary.OnEventsCount++
+			} else if status == "OFF" {
+				summary.OffEventsCount++
+			}
+		}
+	}
+
+	if len(records) > 0 {
+		last := records[len(records)-1]
+		summary.CurrentStatus = last.Status
+		summary.LastEventTime = last.DateTime
+		if !last.Timestamp.IsZero() {
+			tCopy := last.Timestamp
+			summary.LastTimestamp = &tCopy
+		}
+		summary.ScanPlaneReady = last.Status == "ON"
+
+		summary.TotalOperatingHours = math.Round((totalOperatingSeconds/3600.0)*10) / 10
+		summary.LastSessionHours = math.Round((lastSessionSeconds/3600.0)*10) / 10
+
+		recentCount := len(records)
+		if recentCount > 50 {
+			recentCount = 50
+		}
+		summary.RecentRecords = make([]AutoTableRecord, recentCount)
+		for i := 0; i < recentCount; i++ {
+			summary.RecentRecords[i] = records[len(records)-1-i]
+		}
+	}
+
+	return records, summary
+}
+
+
+// ============================================================================
+// 9. Hardware, Imán y Criogenia (HART_History.log & Configurelx2mx.log)
+// ============================================================================
+
+// MRIHardwareBoard representa una tarjeta electrónica o módulo FRU registrado por HART.
+type MRIHardwareBoard struct {
+	Name         string `json:"name"`
+	Location     string `json:"location"`
+	LastSeenDate string `json:"last_seen_date"`
+	Subsystem    string `json:"subsystem"`
+}
+
+// MRIConfigAuditEntry representa la auditoría de un archivo de configuración HWO / .cfg.
+type MRIConfigAuditEntry struct {
+	HWOFile          string `json:"hwo_file"`
+	SourceConfigFile string `json:"source_config_file"`
+	SourceModTime    string `json:"source_mod_time"`
+	Changed          bool   `json:"changed"`
+	Status           string `json:"status"` // "MODIFIED" o "VERIFIED"
+}
+
+// MRIHardwareMagnetSummary consolida la información del imán, placa UTNS, gradientes, RF/SAR y auditoría MRconfig.cfg.
+type MRIHardwareMagnetSummary struct {
+	// Imán y Criogenia
+	MagnetStrengthGauss int     `json:"magnet_strength_gauss"`
+	MagnetStrengthTesla float64 `json:"magnet_strength_tesla"`
+	LarmorFrequencyMHz  float64 `json:"larmor_frequency_mhz"`
+	ResShimPowerSup     int     `json:"res_shim_power_sup"`
+	CryoMode            string  `json:"cryo_mode"`
+	GoverningBody       string  `json:"governing_body"`
+
+	// Placa UTNS y hardware clave (HART)
+	UTNSBoardDetected   bool   `json:"utns_board_detected"`
+	UTNSBoardName       string `json:"utns_board_name"`
+	UTNSBoardSlot       string `json:"utns_board_slot"`
+	UTNSLastSeen        string `json:"utns_last_seen"`
+	UTNSConfigOverride  string `json:"utns_config_override"`
+	TotalBoardsDetected int    `json:"total_boards_detected"`
+
+	// Gradientes
+	GradientCoilType      int    `json:"gradient_coil_type"`
+	GradientCoilLabel     string `json:"gradient_coil_label"`
+	GradContIrmsAmps      int    `json:"grad_cont_irms_amps"`
+	GradientSystemDelayUs int    `json:"gradient_system_delay_us"`
+	MaxGradShim           int    `json:"max_grad_shim"`
+	GradientUpdateTimeUs  int    `json:"gradient_update_time_us"`
+
+	// RF & SAR Hardware Limits
+	MaxB1Peak             float64 `json:"max_b1_peak"`
+	RFDelayUs             int     `json:"rf_delay_us"`
+	NumDRFs               int     `json:"num_drfs"`
+	MaxRFOutputPowerBodyW int     `json:"max_rf_output_power_body_w"`
+	MaxRFOutputPowerHeadW int     `json:"max_rf_output_power_head_w"`
+	MaxRFEnergyBody       float64 `json:"max_rf_energy_body"`
+	MaxRFEnergyHead       float64 `json:"max_rf_energy_head"`
+	MaxRFDutyCycle        float64 `json:"max_rf_duty_cycle"`
+	PMFullScaleSARBody    float64 `json:"pm_full_scale_sar_body"`
+	PMFullScaleSARHead    float64 `json:"pm_full_scale_sar_head"`
+
+	// dB/dt & Mesa / Isocentro
+	DBdtNormalLimit       int `json:"dbdt_normal_limit"`
+	DBdtFirstControlLimit int `json:"dbdt_first_control_limit"`
+	DBdtHardwareLimit     int `json:"dbdt_hardware_limit"`
+	IsoVectorZ            int `json:"iso_vector_z"`
+	TableLimit            int `json:"table_limit"`
+
+	// Motor de Reconstrucción (RTDaq / Medcam)
+	ReconProcessors    int    `json:"recon_processors"`
+	ReconMemory        string `json:"recon_memory"`
+	ReconProcessorType string `json:"recon_processor_type"`
+
+	// Auditoría de Configuración (/w/config/MRconfig.cfg)
+	MRConfigPath         string                `json:"mr_config_path"`
+	MRConfigLastModified string                `json:"mr_config_last_modified"`
+	MRConfigModified     bool                  `json:"mr_config_modified"`
+	ConfigAudits         []MRIConfigAuditEntry `json:"config_audits"`
+	HardwareBoards       []MRIHardwareBoard    `json:"hardware_boards"`
+}
+
+var (
+	reHARTMagnetStrength = regexp.MustCompile(`(?i)<Magnet\s+Strength\s*=\s*(\d+)`)
+	reHARTUTNSOverride   = regexp.MustCompile(`(?i)<record\s+id="res_utns\d*"\s+override="([^"]*)"`)
+	reHARTBoardRow       = regexp.MustCompile(`(\d{1,2}/\d{1,2}/20\d\d)\s+([A-Za-z0-9#\-\./ ]{3,32}?)\s{2,}([A-Za-z0-9#\-\./ _]{3,40}?)(?:\s{2,}|\n)`)
+	reHARTTimeLike       = regexp.MustCompile(`^\d{1,2}\.\d{1,2}\.\d{1,2}`)
+
+	reCfgKeyVal       = regexp.MustCompile(`^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$`)
+	reCfgFilesHWO     = regexp.MustCompile(`Files are\s+(\S+\.xml)([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})`)
+	reCfgSourceFile   = regexp.MustCompile(`^\s*(/\S+\.(?:cfg|dat|cfg\.[A-Z]+))([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})`)
+	reCfgFileModified = regexp.MustCompile(`^File modified\s+(/\S+)`)
+)
+
+func classifyHARTSubsystem(name, location string) string {
+	combined := strings.ToUpper(name + " " + location)
+	switch {
+	case strings.Contains(combined, "UTNS") || strings.Contains(combined, "RRF") || strings.Contains(combined, "EXCITER") || strings.Contains(combined, "RF-") || strings.Contains(combined, "RCVR") || strings.Contains(combined, "NB RF"):
+		return "RF / RRF Cabinet"
+	case strings.Contains(combined, "GRADIENT"):
+		return "Gradients"
+	case strings.Contains(combined, "MCD") || strings.Contains(combined, "MULTICOIL") || strings.Contains(combined, "DCB") || strings.Contains(combined, "DRIVER MODULE"):
+		return "Driver / Multicoil"
+	case strings.Contains(combined, "PATIENT HANDLING") || strings.Contains(combined, "PHPS"):
+		return "Patient Handling"
+	case strings.Contains(combined, "MAGNET") || strings.Contains(combined, "SRI3"):
+		return "Magnet Room"
+	case strings.Contains(combined, "MGD"):
+		return "MGD Control Rack"
+	case strings.Contains(combined, "ASC CHASSIS"):
+		return "ASC Chassis"
+	default:
+		return "Host / System"
+	}
+}
+
+func sanitizeBinaryToASCII(raw string) string {
+	var sb strings.Builder
+	sb.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		b := raw[i]
+		if (b >= 32 && b <= 126) || b == '\n' || b == '\t' {
+			sb.WriteByte(b)
+		} else {
+			sb.WriteByte(' ')
+		}
+	}
+	return sb.String()
+}
+
+// ParseMRIHardwareAndMagnet procesa HART_History.log y Configurelx2mx.log para extraer el estado del imán, UTNS, gradientes y auditoría de configuración.
+func ParseMRIHardwareAndMagnet(hartContent string, configContent string) MRIHardwareMagnetSummary {
+	summary := MRIHardwareMagnetSummary{
+		CryoMode:       "Superconductor 1.5T (Helio Líquido)",
+		MRConfigPath:   "/w/config/MRconfig.cfg",
+		ConfigAudits:   []MRIConfigAuditEntry{},
+		HardwareBoards: []MRIHardwareBoard{},
+	}
+
+	// 1. Parseo de HART_History.log
+	if strings.TrimSpace(hartContent) != "" {
+		cleanHart := sanitizeBinaryToASCII(hartContent)
+
+		if m := reHARTMagnetStrength.FindStringSubmatch(cleanHart); len(m) > 1 {
+			if g, err := strconv.Atoi(m[1]); err == nil && g > 0 {
+				summary.MagnetStrengthGauss = g
+			}
+		}
+
+		if m := reHARTUTNSOverride.FindStringSubmatch(cleanHart); len(m) > 1 {
+			summary.UTNSConfigOverride = fmt.Sprintf("override=%s", m[1])
+		}
+
+		boardOrder := []string{}
+		boardMap := map[string]MRIHardwareBoard{}
+		for _, m := range reHARTBoardRow.FindAllStringSubmatch(cleanHart, -1) {
+			dt := strings.TrimSpace(m[1])
+			name := strings.TrimSpace(m[2])
+			loc := strings.TrimSpace(m[3])
+
+			if name == "" || loc == "" {
+				continue
+			}
+			upperName := strings.ToUpper(name)
+			upperLoc := strings.ToUpper(loc)
+			if strings.HasPrefix(upperName, "NIL") || strings.HasPrefix(upperName, "COMMENTS") ||
+				upperName == "EMPTY" || upperLoc == "NIL" || upperLoc == "M" ||
+				strings.Contains(upperLoc, "DA 8DA") || reHARTTimeLike.MatchString(name) {
+				continue
+			}
+
+			if _, exists := boardMap[name]; !exists {
+				boardOrder = append(boardOrder, name)
+			}
+			boardMap[name] = MRIHardwareBoard{
+				Name:         name,
+				Location:     loc,
+				LastSeenDate: dt,
+				Subsystem:    classifyHARTSubsystem(name, loc),
+			}
+
+			if strings.Contains(upperName, "UTNS") {
+				summary.UTNSBoardDetected = true
+				summary.UTNSBoardName = name
+				summary.UTNSBoardSlot = loc
+				summary.UTNSLastSeen = dt
+			}
+		}
+
+		for _, k := range boardOrder {
+			summary.HardwareBoards = append(summary.HardwareBoards, boardMap[k])
+		}
+		summary.TotalBoardsDetected = len(summary.HardwareBoards)
+	}
+
+	// 2. Parseo de Configurelx2mx.log
+	if strings.TrimSpace(configContent) != "" {
+		scanner := bufio.NewScanner(strings.NewReader(configContent))
+		var currentHWO string
+		var pendingSource string
+		var pendingModTime string
+		auditIndex := map[string]int{}
+
+		addOrUpdateAudit := func(hwo, src, modTime string, changed bool) {
+			if hwo == "" || src == "" {
+				return
+			}
+			key := hwo + "|" + src
+			status := "VERIFIED"
+			if changed {
+				status = "MODIFIED"
+			}
+			if idx, ok := auditIndex[key]; ok {
+				if changed {
+					summary.ConfigAudits[idx].Changed = true
+					summary.ConfigAudits[idx].Status = "MODIFIED"
+				}
+				if modTime != "" {
+					summary.ConfigAudits[idx].SourceModTime = modTime
+				}
+				return
+			}
+			auditIndex[key] = len(summary.ConfigAudits)
+			summary.ConfigAudits = append(summary.ConfigAudits, MRIConfigAuditEntry{
+				HWOFile:          hwo,
+				SourceConfigFile: src,
+				SourceModTime:    modTime,
+				Changed:          changed,
+				Status:           status,
+			})
+		}
+
+		for scanner.Scan() {
+			line := scanner.Text()
+			trimmed := strings.TrimSpace(line)
+			if trimmed == "" {
+				continue
+			}
+
+			if m := reCfgFilesHWO.FindStringSubmatch(line); len(m) > 1 {
+				parts := strings.Split(m[1], "/")
+				currentHWO = parts[len(parts)-1]
+				pendingSource = ""
+				pendingModTime = ""
+				continue
+			}
+
+			if m := reCfgSourceFile.FindStringSubmatch(line); len(m) > 2 {
+				pendingSource = strings.TrimSpace(m[1])
+				pendingModTime = strings.TrimSpace(m[2])
+				if pendingSource == "/w/config/MRconfig.cfg" {
+					summary.MRConfigLastModified = pendingModTime
+				}
+				addOrUpdateAudit(currentHWO, pendingSource, pendingModTime, false)
+				continue
+			}
+
+			if m := reCfgFileModified.FindStringSubmatch(trimmed); len(m) > 1 {
+				modFile := strings.TrimSpace(m[1])
+				if modFile == "/w/config/MRconfig.cfg" {
+					summary.MRConfigModified = true
+				}
+				addOrUpdateAudit(currentHWO, modFile, pendingModTime, true)
+				continue
+			}
+
+			if m := reCfgKeyVal.FindStringSubmatch(trimmed); len(m) > 2 {
+				key := m[1]
+				val := strings.TrimSpace(m[2])
+				switch key {
+				case "FieldStrength":
+					if v, err := strconv.Atoi(val); err == nil && v > 0 {
+						summary.MagnetStrengthGauss = v
+					}
+				case "ResShimPowerSup":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.ResShimPowerSup = v
+					}
+				case "GradientCoilType":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.GradientCoilType = v
+					}
+				case "GradContIrms":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.GradContIrmsAmps = v
+					}
+				case "GradientSystemDelayX":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.GradientSystemDelayUs = v
+					}
+				case "maxGradShim":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.MaxGradShim = v
+					}
+				case "actualGradientUpdateTime":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.GradientUpdateTimeUs = v
+					}
+				case "maxB1Peak":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.MaxB1Peak = v
+					}
+				case "RFDelay":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.RFDelayUs = v
+					}
+				case "numDRFs":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.NumDRFs = v
+					}
+				case "maxHWRFOutputPowerB":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.MaxRFOutputPowerBodyW = v
+					}
+				case "maxHWRFOutputPowerH":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.MaxRFOutputPowerHeadW = v
+					}
+				case "maxHWRFEnergyB":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.MaxRFEnergyBody = v
+					}
+				case "maxHWRFEnergyH":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.MaxRFEnergyHead = v
+					}
+				case "maxHWRFDutyCycleB":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.MaxRFDutyCycle = v
+					}
+				case "PM_FS_SAR_RF_B":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.PMFullScaleSARBody = v
+					}
+				case "PM_FS_SAR_RF_H":
+					if v, err := strconv.ParseFloat(val, 64); err == nil {
+						summary.PMFullScaleSARHead = v
+					}
+				case "dbdtIECNormal":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.DBdtNormalLimit = v
+					}
+				case "dbdtIECFirstControl":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.DBdtFirstControlLimit = v
+					}
+				case "dbdtIECHardwareControl":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.DBdtHardwareLimit = v
+					}
+				case "isoVectorZ":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.IsoVectorZ = v
+					}
+				case "tableLimit":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.TableLimit = v
+					}
+				case "Number_Recon_Processors":
+					if v, err := strconv.Atoi(val); err == nil {
+						summary.ReconProcessors = v
+					}
+				case "Amount_of_Recon_Memory":
+					summary.ReconMemory = val
+				case "Processor_Type":
+					summary.ReconProcessorType = val
+				case "GoverningBody":
+					summary.GoverningBody = strings.ToUpper(val)
+				}
+			}
+		}
+	}
+
+	// Derivados físicos del imán
+	if summary.MagnetStrengthGauss > 0 {
+		summary.MagnetStrengthTesla = math.Round((float64(summary.MagnetStrengthGauss)/10000.0)*100) / 100
+		summary.LarmorFrequencyMHz = math.Round((summary.MagnetStrengthTesla*42.5774785)*1000) / 1000
+	}
+
+	if summary.GradientCoilType > 0 {
+		if summary.GradientCoilType == 2 {
+			summary.GradientCoilLabel = "Type 2 (Whole-Body / EchoSpeed)"
+		} else {
+			summary.GradientCoilLabel = fmt.Sprintf("Type %d", summary.GradientCoilType)
+		}
+	}
+
+	return summary
+}

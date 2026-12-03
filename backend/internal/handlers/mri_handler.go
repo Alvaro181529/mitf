@@ -27,15 +27,27 @@ func NewMRIHandler(client *sshclient.SSHClient, repo *database.DBRepository) *MR
 }
 
 // getClientForRequest determina el cliente SSH a usar según el parámetro ?server_id o la configuración activa.
+func (h *MRIHandler) getRepo() *database.DBRepository {
+	if h.repo != nil && h.repo.GetDB() != nil && h.repo.GetDB().Ping() == nil {
+		return h.repo
+	}
+	repo := database.GetRepository()
+	if repo != nil {
+		h.repo = repo
+	}
+	return h.repo
+}
+
 func (h *MRIHandler) getClientForRequest(r *http.Request) (*sshclient.SSHClient, *database.ServerConfig, error) {
 	modeOverride := r.URL.Query().Get("mode")
+	repo := h.getRepo()
 
-	if sIDStr := r.URL.Query().Get("server_id"); sIDStr != "" && h.repo != nil {
+	if sIDStr := r.URL.Query().Get("server_id"); sIDStr != "" && repo != nil {
 		sID, err := strconv.ParseInt(sIDStr, 10, 64)
 		if err != nil || sID <= 0 {
 			return nil, nil, fmt.Errorf("parámetro 'server_id' inválido: %s", sIDStr)
 		}
-		cfg, err := h.repo.GetByID(sID)
+		cfg, err := repo.GetByID(sID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("servidor con ID %d no encontrado: %w", sID, err)
 		}
@@ -57,8 +69,8 @@ func (h *MRIHandler) getClientForRequest(r *http.Request) (*sshclient.SSHClient,
 	}
 
 	// Si no se pasó server_id, intentar buscar si hay un servidor de resonador registrado en BD
-	if h.repo != nil {
-		all, err := h.repo.GetAll()
+	if repo != nil {
+		all, err := repo.GetAll()
 		if err == nil {
 			for _, cfg := range all {
 				if cfg.Modality == "MRI" || cfg.RemoteLogPath == "/home/server/resonador" {
@@ -129,25 +141,22 @@ func (h *MRIHandler) ThermalHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// PrescanHandler responde con los parámetros físicos de prescan de las últimas adquisiciones.
+// PrescanHandler responde con los parámetros físicos de prescan multi-log (scn.out* + MxTraceFile.log*).
 // GET /api/v1/mri/prescan?server_id=X
 func (h *MRIHandler) PrescanHandler(w http.ResponseWriter, r *http.Request) {
 	client, _, _ := h.getClientForRequest(r)
-	events, summary, err := h.mriService.GetScnOutTelemetry(client, 1000)
+	resp, err := h.mriService.GetMultiLogPrescanTelemetry(client)
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, JSONResponse{
 			Success: false,
-			Error:   fmt.Sprintf("Error leyendo prescans: %v", err),
+			Error:   fmt.Sprintf("Error leyendo prescans multi-log: %v", err),
 		})
 		return
 	}
 
 	sendJSON(w, http.StatusOK, JSONResponse{
 		Success: true,
-		Data: map[string]interface{}{
-			"last_prescan": summary.LastPrescan,
-			"events":       events,
-		},
+		Data:    resp,
 	})
 }
 
@@ -303,5 +312,101 @@ func (h *MRIHandler) VxWorksCrashesHandler(w http.ResponseWriter, r *http.Reques
 			"total_dumps": len(dumps),
 			"files":       dumps,
 		},
+	})
+}
+
+// AutoTableHandler responde con la telemetría e historial de la mesa del paciente (AutoTable.log).
+// GET /api/v1/mri/autotable?lines=200&server_id=X
+func (h *MRIHandler) AutoTableHandler(w http.ResponseWriter, r *http.Request) {
+	client, _, _ := h.getClientForRequest(r)
+	lines := 200
+	if l := r.URL.Query().Get("lines"); l != "" {
+		if val, err := strconv.Atoi(l); err == nil && val > 0 {
+			lines = val
+		}
+	}
+
+	records, summary, err := h.mriService.GetAutoTableTelemetry(client, lines)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error leyendo telemetría de mesa AutoTable: %v", err),
+		})
+		return
+	}
+
+	sendJSON(w, http.StatusOK, JSONResponse{
+		Success: true,
+		Data: map[string]interface{}{
+			"summary": summary,
+			"records": records,
+		},
+	})
+}
+
+// HardwareMagnetHandler responde con la telemetría del imán 1.5T, placa UTNS, gradientes y auditoría MRconfig.cfg.
+// GET /api/v1/mri/hardware-magnet?server_id=X
+func (h *MRIHandler) HardwareMagnetHandler(w http.ResponseWriter, r *http.Request) {
+	client, _, _ := h.getClientForRequest(r)
+	summary, err := h.mriService.GetHardwareMagnetTelemetry(client)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error leyendo telemetría de imán y hardware MRI: %v", err),
+		})
+		return
+	}
+
+	sendJSON(w, http.StatusOK, JSONResponse{
+		Success: true,
+		Data:    summary,
+	})
+}
+// CrashesOverviewHandler lista traceSCexception*.txt, vxExLg-* y core.dbwserver.* con KPIs forenses.
+// GET /api/v1/mri/crashes?server_id=X
+func (h *MRIHandler) CrashesOverviewHandler(w http.ResponseWriter, r *http.Request) {
+	client, _, _ := h.getClientForRequest(r)
+	overview, err := h.mriService.GetCrashOverview(client)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error listando excepciones y volcados MRI: %v", err),
+		})
+		return
+	}
+
+	sendJSON(w, http.StatusOK, JSONResponse{
+		Success: true,
+		Data:    overview,
+	})
+}
+
+// CrashInspectHandler realiza análisis forense y búsqueda de stack traces sobre un archivo específico.
+// GET /api/v1/mri/crashes/inspect?file=vxExLg-14670&q=error&section=Conditions&server_id=X
+func (h *MRIHandler) CrashInspectHandler(w http.ResponseWriter, r *http.Request) {
+	client, _, _ := h.getClientForRequest(r)
+	filename := r.URL.Query().Get("file")
+	if filename == "" {
+		sendJSON(w, http.StatusBadRequest, JSONResponse{
+			Success: false,
+			Error:   "El parámetro file es obligatorio",
+		})
+		return
+	}
+	query := r.URL.Query().Get("q")
+	section := r.URL.Query().Get("section")
+
+	insp, err := h.mriService.InspectCrashFile(client, filename, query, section)
+	if err != nil {
+		sendJSON(w, http.StatusBadRequest, JSONResponse{
+			Success: false,
+			Error:   fmt.Sprintf("Error inspeccionando %s: %v", filename, err),
+		})
+		return
+	}
+
+	sendJSON(w, http.StatusOK, JSONResponse{
+		Success: true,
+		Data:    insp,
 	})
 }

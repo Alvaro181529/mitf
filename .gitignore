@@ -26,3 +26,8 @@ backend/*.log
 Thumbs.db
 *.tsbuildinfo
 next-env.d.ts
+
+.agents
+.gemini
+
+skills

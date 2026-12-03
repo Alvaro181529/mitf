@@ -13,7 +13,11 @@ import {
   Disc, 
   AlertTriangle, 
   ShieldCheck, 
-  Wrench 
+  Wrench,
+  BedDouble,
+  FileText,
+  Cpu,
+  Bug
 } from "lucide-react"
 import { useApp } from "@/context/AppContext"
 
@@ -28,11 +32,15 @@ interface MRIHeaderProps {
 
 const MRI_PAGES = [
   { href: "/mri", label: "Visión 360°", icon: Activity },
+  { href: "/mri/hardware", label: "Imán & Hardware", icon: Cpu },
+  { href: "/mri/autotable", label: "Mesa AutoTable", icon: BedDouble },
   { href: "/mri/thermal", label: "Gabinete PCFT", icon: Thermometer },
   { href: "/mri/prescan", label: "Prescan & Shims", icon: Sliders },
   { href: "/mri/coils", label: "Bobinas RF", icon: Disc },
   { href: "/mri/epic", label: "Errores EPIC", icon: AlertTriangle },
   { href: "/mri/faraday", label: "Ruido TNS", icon: ShieldCheck },
+  { href: "/logs", label: "Logs GE MRI", icon: FileText },
+  { href: "/mri/crashes", label: "Crashes & Trazas", icon: Bug },
   { href: "/mri/service", label: "Servicio Remoto", icon: Wrench },
 ]
 

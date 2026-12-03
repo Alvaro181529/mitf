@@ -115,6 +115,14 @@ func main() {
 	mux.HandleFunc("/api/mri/storage-ims", mriHandler.StorageIMSHandler)
 	mux.HandleFunc("/api/v1/mri/vxworks-crashes", mriHandler.VxWorksCrashesHandler)
 	mux.HandleFunc("/api/mri/vxworks-crashes", mriHandler.VxWorksCrashesHandler)
+	mux.HandleFunc("/api/v1/mri/autotable", mriHandler.AutoTableHandler)
+	mux.HandleFunc("/api/mri/autotable", mriHandler.AutoTableHandler)
+	mux.HandleFunc("/api/v1/mri/hardware-magnet", mriHandler.HardwareMagnetHandler)
+	mux.HandleFunc("/api/mri/hardware-magnet", mriHandler.HardwareMagnetHandler)
+	mux.HandleFunc("/api/v1/mri/crashes", mriHandler.CrashesOverviewHandler)
+	mux.HandleFunc("/api/mri/crashes", mriHandler.CrashesOverviewHandler)
+	mux.HandleFunc("/api/v1/mri/crashes/inspect", mriHandler.CrashInspectHandler)
+	mux.HandleFunc("/api/mri/crashes/inspect", mriHandler.CrashInspectHandler)
 
 	// ==============================================================
 	// Endpoints V1: Módulo ATREC (Bitácora de Mantenimiento y QA)

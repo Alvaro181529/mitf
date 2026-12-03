@@ -142,3 +142,100 @@ THU AUG 06 08:36:45 2026: Scan Start:
 		t.Errorf("Blindaje esperado 'INTEGRITY_VERIFIED', obtuve '%s'", summary.FaradayCageShielding)
 	}
 }
+
+
+func TestParseAutoTableContent(t *testing.T) {
+	sample := `
+SITE : Bluefield Regional Medical Ctr (GEHC)
+
+051014 Fri Oct 14 08:58:57 2005                 STATUS : ON
+060131 Tue Jan 31 10:38:40 2006                 STATUS : OFF
+060228 Tue Feb 28 12:22:53 2006                 STATUS : ON
+120402 Mon Apr 02 20:55:38 2012                 STATUS : OFF
+191213 Fri Dec 13 08:31:35 2019                 STATUS : ON
+`
+	records, summary := ParseAutoTableContent(sample)
+	if len(records) != 5 {
+		t.Fatalf("Esperaba 5 registros, obtuve %d", len(records))
+	}
+
+	if summary.SiteName != "Bluefield Regional Medical Ctr (GEHC)" {
+		t.Errorf("SiteName incorrecto: %s", summary.SiteName)
+	}
+
+	if summary.CurrentStatus != "ON" {
+		t.Errorf("CurrentStatus esperado ON, obtuve %s", summary.CurrentStatus)
+	}
+
+	if !summary.ScanPlaneReady {
+		t.Errorf("ScanPlaneReady debió ser true")
+	}
+
+	if summary.OnEventsCount != 3 {
+		t.Errorf("OnEventsCount esperado 3, obtuve %d", summary.OnEventsCount)
+	}
+
+	if summary.OffEventsCount != 2 {
+		t.Errorf("OffEventsCount esperado 2, obtuve %d", summary.OffEventsCount)
+	}
+
+	if len(summary.RecentRecords) != 5 {
+		t.Errorf("RecentRecords esperado 5, obtuve %d", len(summary.RecentRecords))
+	}
+	if summary.RecentRecords[0].Status != "ON" || summary.RecentRecords[0].DateCode != "191213" {
+		t.Errorf("El registro más reciente debe ser 191213 ON, obtuve %v", summary.RecentRecords[0])
+	}
+}
+
+
+func TestParseMRIHardwareAndMagnet(t *testing.T) {
+	hartSample := `
+	<Magnet Strength = 15000 >
+	<record id="res_utns3" override="1">
+	    <name>UTNS 3</name>
+	</record>
+	18/5/2012    UTNS 3 Board                     RRF Slot 12 Rear
+	30/4/2026    Gradient Processor               Gradient Cabinet
+	4/8/2026     CAN Core Board                   Patient Handling Power Supply
+`
+	cfgSample := `
+Files are /export/home/mx/host/config/current/MGSubsystemHWO.xmlWed Aug  5 17:03:18 2026
+	/w/config/MRconfig.cfgThu Aug  6 08:15:10 2026
+File modified /w/config/MRconfig.cfg
+FieldStrength = 15000
+ResShimPowerSup = 0
+GradientCoilType = 2
+GradContIrms = 185
+GradientSystemDelayX = 152
+maxGradShim = 280
+actualGradientUpdateTime = 4
+maxB1Peak = 25.0
+RFDelay = 56
+numDRFs = 8
+maxHWRFOutputPowerB = 16000
+maxHWRFOutputPowerH = 2000
+Number_Recon_Processors = 4
+Amount_of_Recon_Memory = 801 Mbytes
+Processor_Type = PPC
+GoverningBody = fda2
+`
+	sum := ParseMRIHardwareAndMagnet(hartSample, cfgSample)
+	if sum.MagnetStrengthGauss != 15000 || sum.MagnetStrengthTesla != 1.50 {
+		t.Errorf("Campo magnético incorrecto: %d G / %.2f T", sum.MagnetStrengthGauss, sum.MagnetStrengthTesla)
+	}
+	if !sum.UTNSBoardDetected || sum.UTNSBoardSlot != "RRF Slot 12 Rear" {
+		t.Errorf("UTNS no detectado correctamente: %+v", sum)
+	}
+	if sum.GradientCoilType != 2 || sum.GradContIrmsAmps != 185 {
+		t.Errorf("Gradientes incorrectos: type=%d irms=%d", sum.GradientCoilType, sum.GradContIrmsAmps)
+	}
+	if sum.ReconProcessors != 4 || sum.ReconProcessorType != "PPC" || sum.GoverningBody != "FDA2" {
+		t.Errorf("Recon/GoverningBody incorrectos: %+v", sum)
+	}
+	if !sum.MRConfigModified || sum.MRConfigLastModified != "Thu Aug  6 08:15:10 2026" {
+		t.Errorf("Auditoría MRconfig incorrecta: mod=%v time=%q", sum.MRConfigModified, sum.MRConfigLastModified)
+	}
+	if sum.TotalBoardsDetected != 3 {
+		t.Errorf("Esperaba 3 placas HART, obtuve %d", sum.TotalBoardsDetected)
+	}
+}

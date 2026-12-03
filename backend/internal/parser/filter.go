@@ -14,6 +14,7 @@ type FilterOptions struct {
 	Search   string `json:"search"`   // Búsqueda por coincidencia de texto en mensaje, código Ermes, archivo .cxx, SR_ID o dispositivo
 	Device   string `json:"device"`   // Filtra por componente de hardware (ej: "X-Ray Tube")
 	Date     string `json:"date"`     // Filtra por fecha (ej: "2026-09-14", "Sep  3", etc.)
+	Category string `json:"category"` // Filtra por categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE)
 	Page     int    `json:"page"`     // Número de página actual (Default: 1)
 	Limit    int    `json:"limit"`    // Cantidad de registros por página (Default: 20, Max: 100)
 }
@@ -62,6 +63,7 @@ func ParseFilterOptions(r *http.Request) FilterOptions {
 		Device:   strings.TrimSpace(q.Get("device")),
 		Search:   strings.TrimSpace(q.Get("search")),
 		Date:     strings.TrimSpace(q.Get("date")),
+		Category: strings.TrimSpace(q.Get("category")),
 		Page:     page,
 		Limit:    limit,
 	}
@@ -69,7 +71,7 @@ func ParseFilterOptions(r *http.Request) FilterOptions {
 
 // ApplyFilters evalúa las condiciones de búsqueda en memoria mediante comprobaciones case-insensitive.
 func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
-	if opts.Severity == "" && opts.Host == "" && opts.Device == "" && opts.Search == "" && opts.Date == "" {
+	if opts.Severity == "" && opts.Host == "" && opts.Device == "" && opts.Search == "" && opts.Date == "" && opts.Category == "" {
 		return records
 	}
 
@@ -78,6 +80,7 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 	deviceLower := strings.ToLower(opts.Device)
 	searchLower := strings.ToLower(opts.Search)
 	dateLower := strings.ToLower(opts.Date)
+	categoryUpper := strings.ToUpper(opts.Category)
 
 	var filtered []GELogRecord
 
@@ -144,6 +147,13 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 				strings.Contains(strings.ToLower(rec.SRID), searchLower) ||
 				strings.Contains(strings.ToLower(rec.Device), searchLower)
 			if !matchSearch {
+				continue
+			}
+		}
+
+		// 6. Filtro por Categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE, SCAN_COUNTERS)
+		if categoryUpper != "" {
+			if strings.ToUpper(rec.MRICategory) != categoryUpper {
 				continue
 			}
 		}

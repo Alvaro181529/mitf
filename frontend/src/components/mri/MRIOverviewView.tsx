@@ -13,7 +13,8 @@ import {
   Radio,
   Zap,
   Cpu,
-  Layers
+  Layers,
+  BedDouble
 } from "lucide-react"
 import { MRISummaryResponse, PCFTSummary, MRIPrescanValues, MRICoilsSummary, MRINoiseSummary } from "@/types"
 import { fetchMRISummary } from "@/lib/api"

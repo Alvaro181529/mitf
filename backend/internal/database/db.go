@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"mitfv2/config"
@@ -34,6 +35,47 @@ type ServerConfig struct {
 // DBRepository gestiona las operaciones CRUD en la base de datos PostgreSQL.
 type DBRepository struct {
 	db *sql.DB
+}
+
+var (
+	globalRepo   *DBRepository
+	globalRepoMu sync.RWMutex
+)
+
+// SetGlobalRepository asigna la instancia global de repositorio.
+func SetGlobalRepository(repo *DBRepository) {
+	globalRepoMu.Lock()
+	defer globalRepoMu.Unlock()
+	globalRepo = repo
+}
+
+// GetRepository devuelve la instancia global o intenta reconectar a PostgreSQL si no está conectada.
+func GetRepository() *DBRepository {
+	globalRepoMu.RLock()
+	if globalRepo != nil && globalRepo.db != nil {
+		if err := globalRepo.db.Ping(); err == nil {
+			globalRepoMu.RUnlock()
+			return globalRepo
+		}
+	}
+	globalRepoMu.RUnlock()
+
+	globalRepoMu.Lock()
+	defer globalRepoMu.Unlock()
+
+	if globalRepo != nil && globalRepo.db != nil {
+		if err := globalRepo.db.Ping(); err == nil {
+			return globalRepo
+		}
+	}
+
+	repo, err := InitDB()
+	if err == nil && repo != nil {
+		globalRepo = repo
+		return repo
+	}
+
+	return globalRepo
 }
 
 // NewDBRepository crea un nuevo repositorio de base de datos.
@@ -79,6 +121,9 @@ func InitDB() (*DBRepository, error) {
 	}
 
 	log.Printf("[DB SUCCESS] Conexión y tablas de PostgreSQL verificadas exitosamente")
+	globalRepoMu.Lock()
+	globalRepo = repo
+	globalRepoMu.Unlock()
 	return repo, nil
 }
 

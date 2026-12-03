@@ -160,7 +160,11 @@ func buildLegacyConfig(user string, authMethods []ssh.AuthMethod) *ssh.ClientCon
 		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
 		Timeout:         10 * time.Second,
 		HostKeyAlgorithms: []string{
+			ssh.KeyAlgoRSASHA512,
+			ssh.KeyAlgoRSASHA256,
 			ssh.KeyAlgoRSA,
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256,
 		},
 		Config: ssh.Config{
 			KeyExchanges: []string{
@@ -204,7 +208,11 @@ func (c *SSHClient) connect() (*ssh.Client, error) {
 	mode := c.GetMode()
 	if c.mode == "legacy" || mode == "legacy" || strings.ToLower(mode) == "legacy" {
 		sshConfig.HostKeyAlgorithms = []string{
+			ssh.KeyAlgoRSASHA512,
+			ssh.KeyAlgoRSASHA256,
 			ssh.KeyAlgoRSA,
+			ssh.KeyAlgoED25519,
+			ssh.KeyAlgoECDSA256,
 		}
 		sshConfig.Config = ssh.Config{
 			KeyExchanges: []string{

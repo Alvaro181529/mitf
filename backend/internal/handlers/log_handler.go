@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"mitfv2/internal/database"
 	"mitfv2/internal/parser"
@@ -101,16 +102,27 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	target := client.GetTarget()
+	isMRITarget := (serverCfg != nil && (serverCfg.Modality == "MRI" || strings.Contains(serverCfg.RemoteLogPath, "resonador"))) ||
+		strings.Contains(target.RemoteLogPath, "resonador")
+
 	targetFile := r.URL.Query().Get("file")
 	if targetFile == "" {
-		targetFile = GesysCT99LogFile
+		if isMRITarget {
+			targetFile = "gesys_lx-mr.log"
+		} else {
+			targetFile = GesysCT99LogFile
+		}
 	}
 
-	lines := 0 // 0 = leer el archivo completo
+	lines := 0 // 0 = default inteligente según tipo de log
 	if lStr := r.URL.Query().Get("lines"); lStr != "" {
 		if l, err := strconv.Atoi(lStr); err == nil && l >= 0 {
 			lines = l
 		}
+	}
+	if lines == 0 && strings.Contains(targetFile, "gesys_lx-mr") {
+		lines = 25000 // Leer el historial completo del resonador (~20k líneas / 365KB)
 	}
 
 	content, err := client.ReadLogFile(targetFile, lines)
@@ -160,6 +172,17 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		}(sID, records, targetFile, content, lines)
 	}
 
+	// Estadísticas de eventos MRI (antes de filtrar para mostrar totales globales del archivo)
+	var mriStats *parser.MRILogStats
+	if isMRITarget || strings.Contains(targetFile, "gesys_lx-mr") {
+		stats := parser.ComputeMRILogStats(records)
+		mriStats = &stats
+		// Ordenar más recientes primero para diagnóstico inmediato
+		for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
+			records[i], records[j] = records[j], records[i]
+		}
+	}
+
 	// 1. Aplicar filtros en memoria
 	filtered := parser.ApplyFilters(records, filterOpts)
 
@@ -169,22 +192,33 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		paged = []parser.GELogRecord{}
 	}
 
-	target := client.GetTarget()
 	serverInfo := map[string]interface{}{
-		"host": target.SSHHost,
-		"port": target.SSHPort,
-		"user": target.SSHUser,
+		"host":         target.SSHHost,
+		"port":         target.SSHPort,
+		"user":         target.SSHUser,
+		"current_file": targetFile,
+		"modality":     "CT",
+	}
+	if isMRITarget {
+		serverInfo["modality"] = "MRI"
 	}
 	if serverCfg != nil {
 		serverInfo["id"] = serverCfg.ID
 		serverInfo["name"] = serverCfg.Name
+		if serverCfg.Modality != "" {
+			serverInfo["modality"] = serverCfg.Modality
+		}
 	}
 
 	// 3. Respuesta JSON esperada por Next.js
 	response := map[string]interface{}{
-		"data":        paged,
-		"pagination":  paginationMeta,
-		"server_info": serverInfo,
+		"data":         paged,
+		"pagination":   paginationMeta,
+		"server_info":  serverInfo,
+		"current_file": targetFile,
+	}
+	if mriStats != nil {
+		response["mri_stats"] = mriStats
 	}
 
 	sendJSON(w, http.StatusOK, response)
