@@ -1,7 +1,15 @@
 "use client"
 
 import React, { useState, useEffect, useMemo, useCallback } from "react"
-import { LogEntry, LogPagination, ATRECInitialData, MRILogStats, LogFileInfo } from "@/types"
+import {
+  LogEntry,
+  LogPagination,
+  ATRECInitialData,
+  MRILogStats,
+  LogFileInfo,
+  AlarmCategoryCounts,
+  FileTraceMeta,
+} from "@/types"
 import { fetchLogs, fetchLogFiles } from "@/lib/api"
 import { useApp } from "@/context/AppContext"
 import { Card } from "@/components/ui/card"
@@ -14,6 +22,8 @@ import {
   Search,
   RefreshCw,
   AlertTriangle,
+  AlertOctagon,
+  AlertCircle,
   ShieldAlert,
   Info,
   ChevronLeft,
@@ -32,6 +42,10 @@ import {
   Activity,
   FolderOpen,
   X,
+  Fingerprint,
+  Clock,
+  Stethoscope,
+  Code2,
 } from "lucide-react"
 
 export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: number }> = {
@@ -40,6 +54,7 @@ export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: n
   scanRx: { label: "Recepción de Disparo RX", subsystemId: 1 },
   rotmgr: { label: "Rotor / Motor del Gantry", subsystemId: 2 },
   tgp: { label: "Mesa del Paciente / Couch", subsystemId: 3 },
+  tgp_subsys: { label: "Subsistema TGP / Mesa & Colimador", subsystemId: 3 },
   tablemgr: { label: "Mesa / Posicionamiento", subsystemId: 3 },
   dasmgr: { label: "Adquisición de Datos DAS", subsystemId: 4 },
   dms: { label: "Detectores y Offset", subsystemId: 4 },
@@ -50,6 +65,8 @@ export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: n
   Svc_Notepad: { label: "Notas del Sistema / Svc", subsystemId: 5 },
   orp_subsys: { label: "Subsistema Óptico / ORP", subsystemId: 4 },
   fwmgr: { label: "Gestor de Firmware", subsystemId: 5 },
+  jedi: { label: "Generador JEDI / PDU", subsystemId: 1 },
+  cdb: { label: "Base de Datos / Reserva Imágenes (CDB)", subsystemId: 4 },
   // Procesos y subsistemas MRI GE Signa LX/Mx
   "lx-mr": { label: "Host Resonador LX/Mx", subsystemId: 1 },
   NSP: { label: "DCB / Multicoil RF (NSP)", subsystemId: 1 },
@@ -64,6 +81,14 @@ export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: n
 
 type SortField = "sr_id" | "severity" | "date" | "host" | "ermes_code" | "message"
 type SortOrder = "asc" | "desc" | null
+
+const ALARM_CATEGORY_RANK: Record<string, number> = {
+  CRITICAL: 5,
+  MAJOR: 4,
+  MINOR: 3,
+  WARNING: 2,
+  INFO: 1,
+}
 
 interface LogsViewerProps {
   serverId?: number
@@ -90,6 +115,8 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
 
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [mriStats, setMriStats] = useState<MRILogStats | null>(null)
+  const [fileMeta, setFileMeta] = useState<FileTraceMeta | null>(null)
+  const [alarmSummary, setAlarmSummary] = useState<AlarmCategoryCounts | null>(null)
   const [availableFiles, setAvailableFiles] = useState<LogFileInfo[]>([])
   const [selectedFile, setSelectedFile] = useState<string>("")
   const [currentLoadedFile, setCurrentLoadedFile] = useState<string>("")
@@ -107,6 +134,8 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
 
   // Filtros
   const [severityFilter, setSeverityFilter] = useState("")
+  const [alarmCategoryFilter, setAlarmCategoryFilter] = useState("")
+  const [examFilter, setExamFilter] = useState("")
   const [hostFilter, setHostFilter] = useState("")
   const [categoryFilter, setCategoryFilter] = useState("")
   const [searchQuery, setSearchQuery] = useState("")
@@ -116,9 +145,11 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
   const [sortField, setSortField] = useState<SortField | null>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>(null)
 
-  // Modal Detalle
+  // Modal Detalle & Copiado
   const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null)
   const [copied, setCopied] = useState(false)
+  const [copiedHash, setCopiedHash] = useState(false)
+  const [showRawBlock, setShowRawBlock] = useState(false)
 
   // Resetear archivo y filtros al cambiar de servidor o modalidad
   useEffect(() => {
@@ -126,8 +157,14 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     setHostFilter("")
     setCategoryFilter("")
     setSeverityFilter("")
+    setAlarmCategoryFilter("")
+    setExamFilter("")
     setPage(1)
   }, [serverId, isMRIServer])
+
+  useEffect(() => {
+    setShowRawBlock(false)
+  }, [selectedLog])
 
   // Cargar lista de archivos GE syslog disponibles (gesys_lx-mr.log, .clg, gesys_ct99.log)
   useEffect(() => {
@@ -136,11 +173,8 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
       .then((res) => {
         if (!active || !res?.files) return
         const gesysFiles = res.files.filter(
-          (f) =>
-            f.name.startsWith("gesys_") ||
-            f.name.endsWith(".clg")
+          (f) => f.name.startsWith("gesys_") || f.name.endsWith(".clg")
         )
-        // Ordenar poniendo el log principal primero
         gesysFiles.sort((a, b) => {
           if (a.name === "gesys_lx-mr.log" || a.name === "gesys_ct99.log") return -1
           if (b.name === "gesys_lx-mr.log" || b.name === "gesys_ct99.log") return 1
@@ -165,6 +199,8 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
         server_id: serverId,
         file: fileToLoad,
         category: categoryFilter || undefined,
+        alarm_category: alarmCategoryFilter || undefined,
+        exam: examFilter || undefined,
         severity: severityFilter || undefined,
         host: hostFilter || undefined,
         search: searchQuery || undefined,
@@ -174,6 +210,8 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
       setLogs(res.data || [])
       setPagination(res.pagination)
       setMriStats(res.mri_stats || null)
+      setFileMeta(res.file_meta || null)
+      setAlarmSummary(res.alarm_summary || null)
       setCurrentLoadedFile(res.current_file || res.server_info?.current_file || fileToLoad)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : "Error cargando logs"
@@ -181,7 +219,18 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     } finally {
       setLoading(false)
     }
-  }, [serverId, selectedFile, isMRIServer, categoryFilter, severityFilter, hostFilter, searchQuery, page])
+  }, [
+    serverId,
+    selectedFile,
+    isMRIServer,
+    categoryFilter,
+    alarmCategoryFilter,
+    examFilter,
+    severityFilter,
+    hostFilter,
+    searchQuery,
+    page,
+  ])
 
   useEffect(() => {
     loadLogs()
@@ -196,6 +245,18 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
   const toggleCategoryFilter = (cat: string) => {
     setCategoryFilter((prev) => (prev === cat ? "" : cat))
     setPage(1)
+  }
+
+  const toggleAlarmCategoryFilter = (cat: string) => {
+    setAlarmCategoryFilter((prev) => (prev === cat ? "" : cat))
+    setPage(1)
+  }
+
+  const handleCopySha256 = () => {
+    if (!fileMeta?.file_sha256) return
+    navigator.clipboard.writeText(fileMeta.file_sha256)
+    setCopiedHash(true)
+    setTimeout(() => setCopiedHash(false), 2000)
   }
 
   const handleSort = (field: SortField) => {
@@ -234,14 +295,32 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
           return sortOrder === "asc" ? numA - numB : numB - numA
         }
         case "severity": {
-          valA = a.severity_code ?? 0
-          valB = b.severity_code ?? 0
-          return sortOrder === "asc" ? (valA as number) - (valB as number) : (valB as number) - (valA as number)
+          valA = a.alarm_category
+            ? ALARM_CATEGORY_RANK[a.alarm_category] ?? a.severity_code ?? 0
+            : a.severity_code ?? 0
+          valB = b.alarm_category
+            ? ALARM_CATEGORY_RANK[b.alarm_category] ?? b.severity_code ?? 0
+            : b.severity_code ?? 0
+          return sortOrder === "asc"
+            ? (valA as number) - (valB as number)
+            : (valB as number) - (valA as number)
         }
         case "date": {
-          valA = a.epoch ?? a.timestamp_epoch ?? (a.timestamp || a.timestamp_formatted || a.date ? new Date(a.timestamp || a.timestamp_formatted || a.date).getTime() : 0)
-          valB = b.epoch ?? b.timestamp_epoch ?? (b.timestamp || b.timestamp_formatted || b.date ? new Date(b.timestamp || b.timestamp_formatted || b.date).getTime() : 0)
-          return sortOrder === "asc" ? (valA as number) - (valB as number) : (valB as number) - (valA as number)
+          valA =
+            a.epoch ??
+            a.timestamp_epoch ??
+            (a.timestamp || a.timestamp_formatted || a.date
+              ? new Date(a.timestamp || a.timestamp_formatted || a.date).getTime()
+              : 0)
+          valB =
+            b.epoch ??
+            b.timestamp_epoch ??
+            (b.timestamp || b.timestamp_formatted || b.date
+              ? new Date(b.timestamp || b.timestamp_formatted || b.date).getTime()
+              : 0)
+          return sortOrder === "asc"
+            ? (valA as number) - (valB as number)
+            : (valB as number) - (valA as number)
         }
         case "host": {
           const keyA = getLogHostKey(a)
@@ -274,7 +353,9 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
 
   const renderSortIndicator = (field: SortField) => {
     if (sortField !== field || !sortOrder) {
-      return <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 opacity-60 group-hover:opacity-100 transition-opacity" />
+      return (
+        <ArrowUpDown className="w-3.5 h-3.5 text-slate-500 opacity-60 group-hover:opacity-100 transition-opacity" />
+      )
     }
     if (sortOrder === "asc") {
       return <ChevronUp className="w-3.5 h-3.5 text-blue-400 font-bold" />
@@ -288,10 +369,10 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     const match = HOST_FRIENDLY_NAMES[key]
     if (match) return match.subsystemId
     const lower = key.toLowerCase()
-    if (lower.includes("tube") || lower.includes("hvg") || lower.includes("nsp")) return 1
+    if (lower.includes("tube") || lower.includes("hvg") || lower.includes("nsp") || lower.includes("jedi")) return 1
     if (lower.includes("rot") || lower.includes("gantry") || lower.includes("psc") || lower.includes("scn")) return 2
     if (lower.includes("table") || lower.includes("couch") || lower.includes("tgp")) return 3
-    if (lower.includes("das") || lower.includes("det") || lower.includes("dms") || lower.includes("net")) return 4
+    if (lower.includes("das") || lower.includes("det") || lower.includes("dms") || lower.includes("net") || lower.includes("cdb")) return 4
     if (lower.includes("gscb") || lower.includes("scanmgr") || lower.includes("stop")) return 5
     return 1
   }
@@ -315,13 +396,30 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     const errCode = selectedLog.ermes_code || ""
 
     let mappedSeverity: "WARNING" | "MAJOR" | "CRITICAL" = "WARNING"
-    if (selectedLog.severity_code >= 3 || selectedLog.severity?.includes("Fatal") || selectedLog.severity?.includes("Hard")) {
+    if (
+      selectedLog.alarm_category === "CRITICAL" ||
+      selectedLog.severity_code >= 3 ||
+      selectedLog.severity?.includes("Fatal") ||
+      selectedLog.severity?.includes("Hard")
+    ) {
       mappedSeverity = "CRITICAL"
-    } else if (selectedLog.severity_code === 2 || selectedLog.severity?.includes("Soft")) {
+    } else if (
+      selectedLog.alarm_category === "MAJOR" ||
+      selectedLog.alarm_category === "MINOR" ||
+      selectedLog.severity_code === 2 ||
+      selectedLog.severity?.includes("Soft")
+    ) {
       mappedSeverity = "MAJOR"
     }
 
-    const extraMRI = [
+    const extraContext = [
+      selectedLog.alarm_category
+        ? `Categoría MITF: ${selectedLog.alarm_category_label || selectedLog.alarm_category} (${selectedLog.alarm_rule_reason || "Regla determinista"})`
+        : "",
+      selectedLog.exam_series_scan ? `Examen/Serie/Scan: ${selectedLog.exam_series_scan}` : "",
+      selectedLog.line_start
+        ? `Trazabilidad: ${selectedLog.source_filename || currentLoadedFile} L${selectedLog.line_start}-${selectedLog.line_end} (SHA-256: ${(selectedLog.file_sha256 || fileMeta?.file_sha256 || "").slice(0, 12)})`
+        : "",
       selectedLog.multicoil_channel ? `Canal Multicoil: ${selectedLog.multicoil_channel}` : "",
       selectedLog.multicoil_current ? `Corriente Bias: ${selectedLog.multicoil_current}` : "",
       selectedLog.multicoil_mask ? `Máscara de fallo: ${selectedLog.multicoil_mask}` : "",
@@ -334,9 +432,11 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
       selectedLog.host,
       selectedLog.process
     )}.
-Severidad: ${selectedLog.severity || "Nivel " + selectedLog.severity_code}.
-Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n${extraMRI}` : ""}${
-      selectedLog.source_file ? `\nOrigen: ${selectedLog.source_file}${selectedLog.source_line ? `:${selectedLog.source_line}` : ""}` : ""
+Severidad GE Original: ${selectedLog.exception_class ? `${selectedLog.exception_class} / ` : ""}${selectedLog.original_severity || selectedLog.severity || "Nivel " + selectedLog.severity_code}.
+Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? `\n${extraContext}` : ""}${
+      selectedLog.source_file
+        ? `\nOrigen: ${selectedLog.source_file}${selectedLog.source_line ? `:${selectedLog.source_line}` : ""}`
+        : ""
     }${selectedLog.serial_number ? `\nDispositivo/Serial: ${selectedLog.device || ""} - ${selectedLog.serial_number}` : ""}`
 
     if (onAutoFillATREC) {
@@ -350,26 +450,149 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
     }
   }
 
-  const getSeverityBadge = (severity: string, code: number) => {
-    if (code >= 3 || severity?.includes("Fatal") || severity?.includes("Hard")) {
-      return (
-        <Badge variant="destructive" className="gap-1 font-mono text-[10px]">
-          <ShieldAlert className="w-3 h-3" /> ERROR / CRÍTICO
-        </Badge>
-      )
+  // US-03: Badge de 4 categorías de alarma (+ Info) preservando clase/severidad GE original
+  const renderAlarmCategoryBadge = (log: LogEntry, showOriginalSubtext = true) => {
+    const cat = (log.alarm_category || "").toUpperCase()
+    const origText = [log.exception_class, log.original_severity || log.severity]
+      .filter(Boolean)
+      .join(" · ")
+
+    let badgeEl: React.ReactNode
+    switch (cat) {
+      case "CRITICAL":
+        badgeEl = (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/90 text-rose-200 border border-rose-500/60 font-mono text-[10px] font-bold">
+            <AlertOctagon className="w-3 h-3 text-rose-400" /> CRÍTICA
+          </span>
+        )
+        break
+      case "MAJOR":
+        badgeEl = (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-950/90 text-orange-200 border border-orange-500/60 font-mono text-[10px] font-bold">
+            <ShieldAlert className="w-3 h-3 text-orange-400" /> MAYOR
+          </span>
+        )
+        break
+      case "MINOR":
+        badgeEl = (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/90 text-amber-200 border border-amber-500/50 font-mono text-[10px] font-semibold">
+            <AlertTriangle className="w-3 h-3 text-amber-400" /> MENOR
+          </span>
+        )
+        break
+      case "WARNING":
+        badgeEl = (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-yellow-950/80 text-yellow-200 border border-yellow-500/50 font-mono text-[10px] font-semibold">
+            <AlertCircle className="w-3 h-3 text-yellow-400" /> WARNING
+          </span>
+        )
+        break
+      case "INFO":
+        badgeEl = (
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-600/60 font-mono text-[10px]">
+            <Info className="w-3 h-3 text-slate-400" /> INFO
+          </span>
+        )
+        break
+      default: {
+        // Fallback legado si un endpoint antiguo no trajo alarm_category
+        if (log.severity_code >= 3 || log.severity?.includes("Fatal") || log.severity?.includes("Hard")) {
+          badgeEl = (
+            <Badge variant="destructive" className="gap-1 font-mono text-[10px]">
+              <ShieldAlert className="w-3 h-3" /> ERROR / CRÍTICO
+            </Badge>
+          )
+        } else if (log.severity_code === 2 || log.severity?.includes("Soft") || log.severity?.includes("Pri/")) {
+          badgeEl = (
+            <Badge variant="warning" className="gap-1 font-mono text-[10px]">
+              <AlertTriangle className="w-3 h-3" /> ADVERTENCIA
+            </Badge>
+          )
+        } else {
+          badgeEl = (
+            <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+              <Info className="w-3 h-3" /> INFO (Nivel {log.severity_code})
+            </Badge>
+          )
+        }
+      }
     }
-    if (code === 2 || severity?.includes("Soft") || severity?.includes("Pri/")) {
-      return (
-        <Badge variant="warning" className="gap-1 font-mono text-[10px]">
-          <AlertTriangle className="w-3 h-3" /> ADVERTENCIA
-        </Badge>
-      )
-    }
+
     return (
-      <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
-        <Info className="w-3 h-3" /> INFO (Nivel {code})
-      </Badge>
+      <div className="flex flex-col items-start gap-0.5">
+        {badgeEl}
+        {showOriginalSubtext && origText && (
+          <span className="text-[10px] font-mono text-slate-500 leading-tight" title="Clase / Severidad GE Original">
+            {origText}
+          </span>
+        )}
+      </div>
     )
+  }
+
+  // US-02: Pills inline con contexto clínico y evidencia técnica extraída
+  const renderCTClinicalPills = (log: LogEntry) => {
+    const pills: React.ReactNode[] = []
+
+    if (log.exam_series_scan || log.exam_number) {
+      pills.push(
+        <span
+          key="exam"
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/40 text-[10px] font-mono font-semibold mr-1.5"
+          title={log.scan_type ? `Tipo: ${log.scan_type}` : "Examen/Serie/Scan"}
+        >
+          <Stethoscope className="w-2.5 h-2.5" />
+          {log.exam_series_scan || `Exam ${log.exam_number}`}
+        </span>
+      )
+    }
+
+    if (log.channel) {
+      pills.push(
+        <span
+          key="channel"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-950/80 text-amber-300 border border-amber-500/40 text-[10px] font-mono font-semibold mr-1.5"
+        >
+          Canal {log.channel}
+        </span>
+      )
+    }
+
+    if (log.motor_position !== undefined && log.encoder_position !== undefined) {
+      pills.push(
+        <span
+          key="pos"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-orange-950/80 text-orange-300 border border-orange-500/40 text-[10px] font-mono font-semibold mr-1.5"
+        >
+          M:{log.motor_position} E:{log.encoder_position}
+          {log.target_position !== undefined ? ` → Obj:${log.target_position}` : ""}
+        </span>
+      )
+    }
+
+    if (log.requested_images !== undefined) {
+      pills.push(
+        <span
+          key="alloc"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-950/80 text-rose-300 border border-rose-500/40 text-[10px] font-mono font-semibold mr-1.5"
+        >
+          Reserva {log.allocated_images ?? 0}/{log.requested_images} imgs
+        </span>
+      )
+    }
+
+    if (log.completed_images !== undefined) {
+      pills.push(
+        <span
+          key="done"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 text-[10px] font-mono font-semibold mr-1.5"
+        >
+          {log.completed_images} imgs OK
+        </span>
+      )
+    }
+
+    return pills.length > 0 ? <span className="inline-flex flex-wrap items-center">{pills}</span> : null
   }
 
   const renderMRICategoryBadge = (log: LogEntry) => {
@@ -409,15 +632,41 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
   }
 
   const isMRIView = isMRIServer || Boolean(mriStats) || currentLoadedFile.includes("gesys_lx-mr")
+  const hasAnyActiveFilter = Boolean(
+    categoryFilter || alarmCategoryFilter || examFilter || severityFilter || hostFilter || searchQuery
+  )
+
+  const formatPercent = (part: number, total: number) => {
+    if (!total) return "0%"
+    return `${((part / total) * 100).toFixed(1)}%`
+  }
+
+  const hasClinicalEvidence = (log: LogEntry) =>
+    Boolean(
+      log.exam_series_scan ||
+        log.exam_number ||
+        log.scan_type ||
+        log.protocol ||
+        log.channel ||
+        log.scan_seq_id ||
+        log.motor_position !== undefined ||
+        log.encoder_position !== undefined ||
+        log.target_position !== undefined ||
+        log.requested_bytes !== undefined ||
+        log.requested_images !== undefined ||
+        log.completed_images !== undefined
+    )
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header */}
-      <div className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-5 rounded-xl border ${
-        isMRIView
-          ? "bg-gradient-to-r from-purple-950/50 via-slate-900 to-slate-900 border-purple-800/40"
-          : "bg-slate-900/80 border-slate-800"
-      }`}>
+      <div
+        className={`flex flex-col lg:flex-row lg:items-center justify-between gap-4 p-5 rounded-xl border ${
+          isMRIView
+            ? "bg-gradient-to-r from-purple-950/50 via-slate-900 to-slate-900 border-purple-800/40"
+            : "bg-slate-900/80 border-slate-800"
+        }`}
+      >
         <div>
           <h2 className="text-xl font-bold tracking-tight text-slate-100 flex items-center gap-2">
             {isMRIView ? (
@@ -427,12 +676,12 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
             )}
             {isMRIView
               ? "Visor de Logs del Resonador GE (gesys_lx-mr.log)"
-              : "Visor de Eventos y Diagnóstico GE CT99"}
+              : "Visor Forense de Eventos y Alarmas GE CT99"}
           </h2>
           <p className="text-sm text-slate-400 mt-1">
             {isMRIView
               ? "Análisis de eventos Ermes MRI: Fallos de bias de multicoil (open circuit), controladores de prescan, interlocks de camilla y contadores de adquisición"
-              : "Exploración de registros de errores, alertas y advertencias de los 5 subsistemas de la máquina"}
+              : "Trazabilidad SHA-256 por evento, extracción de contexto clínico (Exam/Series/Scan) y clasificación en 4 categorías de alarma (Crítica, Mayor, Menor, Warning)"}
           </p>
           {mriStats?.last_software_version && (
             <div className="flex flex-wrap items-center gap-2 mt-2 font-mono text-[11px] text-slate-400">
@@ -484,6 +733,199 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
           </Button>
         </div>
       </div>
+
+      {/* US-01: Barra de Trazabilidad Forense del Archivo */}
+      {fileMeta && (
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-slate-950/80 border border-slate-800/90 text-[11px] font-mono text-slate-300">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            <span className="inline-flex items-center gap-1.5 text-cyan-300 font-semibold">
+              <Fingerprint className="w-3.5 h-3.5 text-cyan-400" />
+              {fileMeta.filename || currentLoadedFile}
+            </span>
+
+            <button
+              type="button"
+              onClick={handleCopySha256}
+              title={`SHA-256 completo: ${fileMeta.file_sha256} (clic para copiar)`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-700/80 hover:border-cyan-500/50 text-slate-300 transition-colors"
+            >
+              <span className="text-slate-500">SHA-256:</span>
+              <span>{fileMeta.file_sha256.slice(0, 14)}…</span>
+              {copiedHash ? (
+                <Check className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <Copy className="w-3 h-3 text-slate-500" />
+              )}
+            </button>
+
+            {fileMeta.first_timestamp && fileMeta.last_timestamp && (
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <Clock className="w-3.5 h-3.5 text-slate-500" />
+                {fileMeta.first_timestamp} → {fileMeta.last_timestamp}
+                {fileMeta.timezone_status === "unconfirmed" && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 text-[10px]"
+                    title="Horario del equipo, zona horaria sin confirmar"
+                  >
+                    TZ sin confirmar
+                  </span>
+                )}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-slate-400">
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+              {fileMeta.total_records.toLocaleString()} registros
+            </span>
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+              {fileMeta.distinct_codes} códigos distintos
+            </span>
+            <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+              {fileMeta.total_lines.toLocaleString()} líneas
+            </span>
+            <span className="px-2 py-0.5 rounded bg-blue-950/60 text-blue-300 border border-blue-800/50">
+              MITF v{fileMeta.mitf_version}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* US-03: KPIs de 4 Categorías de Alarma para CT99 (Filtros interactivos en 1 clic) */}
+      {!mriStats && alarmSummary && (
+        <div className="space-y-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("CRITICAL")}
+              className={`text-left rounded-xl p-4 border transition-all ${
+                alarmCategoryFilter === "CRITICAL"
+                  ? "bg-rose-950/55 border-rose-500 ring-1 ring-rose-500/50"
+                  : "bg-slate-900/80 border-slate-800 hover:border-rose-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-slate-400">
+                <span className="text-xs font-semibold text-rose-200">Alarmas Críticas</span>
+                <AlertOctagon className="w-4 h-4 text-rose-400" />
+              </div>
+              <div className="flex items-baseline justify-between mt-2">
+                <span className="text-2xl font-bold font-mono text-rose-300">
+                  {alarmSummary.critical.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-mono text-rose-400">
+                  {formatPercent(alarmSummary.critical, alarmSummary.total_records)} • Safe State / PDU
+                </span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("MAJOR")}
+              className={`text-left rounded-xl p-4 border transition-all ${
+                alarmCategoryFilter === "MAJOR"
+                  ? "bg-orange-950/55 border-orange-500 ring-1 ring-orange-500/50"
+                  : "bg-slate-900/80 border-slate-800 hover:border-orange-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-slate-400">
+                <span className="text-xs font-semibold text-orange-200">Alarmas Mayores</span>
+                <ShieldAlert className="w-4 h-4 text-orange-400" />
+              </div>
+              <div className="flex items-baseline justify-between mt-2">
+                <span className="text-2xl font-bold font-mono text-orange-300">
+                  {alarmSummary.major.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-mono text-orange-400">
+                  {formatPercent(alarmSummary.major, alarmSummary.total_records)} • Abort / Reserva
+                </span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("MINOR")}
+              className={`text-left rounded-xl p-4 border transition-all ${
+                alarmCategoryFilter === "MINOR"
+                  ? "bg-amber-950/55 border-amber-500 ring-1 ring-amber-500/50"
+                  : "bg-slate-900/80 border-slate-800 hover:border-amber-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-slate-400">
+                <span className="text-xs font-semibold text-amber-200">Alarmas Menores</span>
+                <AlertTriangle className="w-4 h-4 text-amber-400" />
+              </div>
+              <div className="flex items-baseline justify-between mt-2">
+                <span className="text-2xl font-bold font-mono text-amber-300">
+                  {alarmSummary.minor.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-mono text-amber-400">
+                  {formatPercent(alarmSummary.minor, alarmSummary.total_records)} • Sec/Soft
+                </span>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("WARNING")}
+              className={`text-left rounded-xl p-4 border transition-all ${
+                alarmCategoryFilter === "WARNING"
+                  ? "bg-yellow-950/50 border-yellow-500 ring-1 ring-yellow-500/50"
+                  : "bg-slate-900/80 border-slate-800 hover:border-yellow-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-slate-400">
+                <span className="text-xs font-semibold text-yellow-200">Warnings</span>
+                <AlertCircle className="w-4 h-4 text-yellow-400" />
+              </div>
+              <div className="flex items-baseline justify-between mt-2">
+                <span className="text-2xl font-bold font-mono text-yellow-300">
+                  {alarmSummary.warning.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-mono text-yellow-400">
+                  {formatPercent(alarmSummary.warning, alarmSummary.total_records)} • Embrague / Avisos
+                </span>
+              </div>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("ALARMS")}
+              className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                alarmCategoryFilter === "ALARMS"
+                  ? "bg-blue-950/80 text-blue-200 border-blue-500"
+                  : "bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-600"
+              }`}
+            >
+              Solo Alarmas ({alarmSummary.total_alarms.toLocaleString()})
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleAlarmCategoryFilter("INFO")}
+              className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                alarmCategoryFilter === "INFO"
+                  ? "bg-slate-800 text-slate-100 border-slate-400"
+                  : "bg-slate-900/70 text-slate-400 border-slate-800 hover:border-slate-600"
+              }`}
+            >
+              Info Operativo ({alarmSummary.info.toLocaleString()})
+            </button>
+            {alarmCategoryFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAlarmCategoryFilter("")
+                  setPage(1)
+                }}
+                className="px-2.5 py-1 rounded-lg text-slate-400 hover:text-white underline"
+              >
+                Ver todos ({alarmSummary.total_records.toLocaleString()})
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* KPIs de Diagnóstico Rápido MRI (Filtros interactivos en 1 clic) */}
       {mriStats && (
@@ -568,7 +1010,9 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
               <span className="text-xl font-bold font-mono text-cyan-300">
                 {mriStats.total_successful_scans} OK / {mriStats.total_failed_scans} Fail
               </span>
-              <span className="text-[10px] font-mono text-cyan-400">{mriStats.scan_counter_events} reportes</span>
+              <span className="text-[10px] font-mono text-cyan-400">
+                {mriStats.scan_counter_events} reportes
+              </span>
             </div>
           </button>
         </div>
@@ -576,33 +1020,76 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
 
       {/* Barra de Filtros y Búsqueda */}
       <Card className="border-slate-800 bg-slate-900/60 p-4 space-y-3">
-        <form onSubmit={handleSearchSubmit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <form
+          onSubmit={handleSearchSubmit}
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            isMRIView ? "lg:grid-cols-4" : "lg:grid-cols-5"
+          } gap-3`}
+        >
           <div className="relative">
             <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
             <Input
               type="text"
-              placeholder={isMRIView ? "Buscar Multicoil, Prescan, Ermes #..." : "Buscar por mensaje, error o SR ID..."}
+              placeholder={
+                isMRIView
+                  ? "Buscar Multicoil, Prescan, Ermes #..."
+                  : "Buscar mensaje, Ermes # o SR ID..."
+              }
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="pl-9 bg-slate-950/60"
             />
           </div>
 
-          <div>
-            <Select
-              value={severityFilter}
-              onChange={(e) => {
-                setSeverityFilter(e.target.value)
-                setPage(1)
-              }}
-              className="bg-slate-950/60"
-            >
-              <option value="">Todas las Severidades</option>
-              <option value="3">Nivel 3 (Crítico / Pri/Hard)</option>
-              <option value="2">Nivel 2 (Advertencias / Pri/Soft)</option>
-              <option value="1">Nivel 1 (Información / Info)</option>
-            </Select>
-          </div>
+          {!isMRIView ? (
+            <>
+              <div>
+                <Select
+                  value={alarmCategoryFilter}
+                  onChange={(e) => {
+                    setAlarmCategoryFilter(e.target.value)
+                    setPage(1)
+                  }}
+                  className="bg-slate-950/60"
+                >
+                  <option value="">Todas las Categorías (US-03)</option>
+                  <option value="ALARMS">Todas las Alarmas (Sin Info)</option>
+                  <option value="CRITICAL">Crítica</option>
+                  <option value="MAJOR">Mayor</option>
+                  <option value="MINOR">Menor</option>
+                  <option value="WARNING">Warning</option>
+                  <option value="INFO">Info Operativo</option>
+                </Select>
+              </div>
+
+              <div className="relative">
+                <Stethoscope className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <Input
+                  type="text"
+                  placeholder="Examen / Serie / Scan (ej. 34865/1/1)"
+                  value={examFilter}
+                  onChange={(e) => setExamFilter(e.target.value)}
+                  className="pl-9 bg-slate-950/60"
+                />
+              </div>
+            </>
+          ) : (
+            <div>
+              <Select
+                value={severityFilter}
+                onChange={(e) => {
+                  setSeverityFilter(e.target.value)
+                  setPage(1)
+                }}
+                className="bg-slate-950/60"
+              >
+                <option value="">Todas las Severidades</option>
+                <option value="3">Nivel 3 (Crítico / Pri/Hard)</option>
+                <option value="2">Nivel 2 (Advertencias / Pri/Soft)</option>
+                <option value="1">Nivel 1 (Información / Info)</option>
+              </Select>
+            </div>
+          )}
 
           <div>
             <Select
@@ -627,17 +1114,18 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                 </>
               ) : (
                 <>
+                  <option value="tgp_subsys">tgp_subsys (Mesa / Colimador / JEDI)</option>
+                  <option value="tgp">tgp (Mesa Paciente)</option>
                   <option value="tubemgr">tubemgr (Tubo RX / HVG)</option>
                   <option value="scanRx">scanRx (Disparo RX)</option>
                   <option value="rotmgr">rotmgr (Rotor del Gantry)</option>
-                  <option value="tgp">tgp (Mesa Paciente)</option>
                   <option value="tablemgr">tablemgr (Posicionamiento)</option>
                   <option value="dasmgr">dasmgr (Adquisición DAS)</option>
                   <option value="dms">dms (Detectores)</option>
                   <option value="gscb">gscb (Consola y Paro)</option>
                   <option value="scanmgr">scanmgr (Escaneo)</option>
                   <option value="imagecreate">imagecreate (Reconstrucción)</option>
-                  <option value="orp_subsys">orp_subsys (Óptica)</option>
+                  <option value="orp_subsys">orp_subsys (Óptica / ORP)</option>
                   <option value="fwmgr">fwmgr (Firmware)</option>
                 </>
               )}
@@ -648,13 +1136,15 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
             <Button type="submit" variant="default" size="sm" className="w-full">
               Aplicar Filtros
             </Button>
-            {(categoryFilter || severityFilter || hostFilter || searchQuery) && (
+            {hasAnyActiveFilter && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => {
                   setCategoryFilter("")
+                  setAlarmCategoryFilter("")
+                  setExamFilter("")
                   setSeverityFilter("")
                   setHostFilter("")
                   setSearchQuery("")
@@ -668,18 +1158,35 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
           </div>
         </form>
 
-        {categoryFilter && (
-          <div className="flex items-center gap-2 text-xs font-mono text-purple-300">
-            <span>Filtro de diagnóstico MRI activo:</span>
-            <span className="px-2 py-0.5 rounded bg-purple-950 border border-purple-500/40">
-              {categoryFilter}
-            </span>
+        {(categoryFilter || alarmCategoryFilter || examFilter) && (
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-300">
+            <span className="text-slate-400">Filtros activos:</span>
+            {alarmCategoryFilter && (
+              <span className="px-2 py-0.5 rounded bg-blue-950 border border-blue-500/40">
+                Categoría: {alarmCategoryFilter}
+              </span>
+            )}
+            {examFilter && (
+              <span className="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/40">
+                Examen: {examFilter}
+              </span>
+            )}
+            {categoryFilter && (
+              <span className="px-2 py-0.5 rounded bg-purple-950 border border-purple-500/40">
+                MRI: {categoryFilter}
+              </span>
+            )}
             <button
               type="button"
-              onClick={() => setCategoryFilter("")}
+              onClick={() => {
+                setCategoryFilter("")
+                setAlarmCategoryFilter("")
+                setExamFilter("")
+                setPage(1)
+              }}
               className="text-slate-400 hover:text-white underline"
             >
-              Quitar filtro
+              Quitar filtros
             </button>
           </div>
         )}
@@ -688,11 +1195,13 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
       {/* Tabla de Logs */}
       {loading ? (
         <div className="flex justify-center p-12 text-slate-400">
-          <RefreshCw className={`h-6 w-6 animate-spin mr-2 ${isMRIView ? "text-purple-500" : "text-blue-500"}`} />
+          <RefreshCw
+            className={`h-6 w-6 animate-spin mr-2 ${isMRIView ? "text-purple-500" : "text-blue-500"}`}
+          />
           <span>
             {isMRIView
               ? "Extrayendo y analizando eventos Ermes desde gesys_lx-mr.log..."
-              : "Extrayendo y parseando registros desde el servidor tomógrafo..."}
+              : "Extrayendo, trazando y clasificando registros desde el tomógrafo..."}
           </span>
         </div>
       ) : error ? (
@@ -724,7 +1233,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                     className="px-4 py-3 cursor-pointer hover:bg-slate-900/80 hover:text-slate-200 transition-colors group"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span>Severidad</span>
+                      <span>Categoría / GE</span>
                       {renderSortIndicator("severity")}
                     </div>
                   </th>
@@ -764,7 +1273,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                     className="px-4 py-3 cursor-pointer hover:bg-slate-900/80 hover:text-slate-200 transition-colors group"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span>Mensaje / Detalle Técnico</span>
+                      <span>Contexto Clínico & Mensaje Técnico</span>
                       {renderSortIndicator("message")}
                     </div>
                   </th>
@@ -784,16 +1293,29 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                       onClick={() => setSelectedLog(log)}
                       className="hover:bg-slate-800/50 cursor-pointer transition-colors"
                     >
-                      <td className="px-4 py-2.5 font-bold text-slate-200 whitespace-nowrap">
-                        {log.sr_id || `Línea #${idx + 1}`}
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <div className="font-bold text-slate-200">
+                          {log.sr_id || `Línea #${idx + 1}`}
+                        </div>
+                        {log.line_start ? (
+                          <div className="text-[10px] text-slate-500">
+                            L{log.line_start}–{log.line_end}
+                          </div>
+                        ) : null}
                       </td>
                       <td className="px-4 py-2.5 whitespace-nowrap">
-                        {getSeverityBadge(log.severity, log.severity_code)}
+                        {renderAlarmCategoryBadge(log, true)}
                       </td>
                       <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap">
-                        {log.timestamp || log.timestamp_formatted || log.date}
+                        <div>{log.timestamp || log.timestamp_formatted || log.date}</div>
+                        {log.event_seq ? (
+                          <div className="text-[10px] text-slate-500">seq {log.event_seq}</div>
+                        ) : null}
                       </td>
-                      <td className="px-4 py-2.5 text-blue-300 whitespace-nowrap" title={`${log.host} / ${log.process}`}>
+                      <td
+                        className="px-4 py-2.5 text-blue-300 whitespace-nowrap"
+                        title={`${log.host} / ${log.process}`}
+                      >
                         {displayName}
                       </td>
                       <td className="px-4 py-2.5 text-amber-300 font-bold whitespace-nowrap">
@@ -801,6 +1323,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                       </td>
                       <td className="px-4 py-2.5 text-slate-300 max-w-md truncate font-sans text-xs">
                         {renderMRICategoryBadge(log)}
+                        {renderCTClinicalPills(log)}
                         <span>{log.message}</span>
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
@@ -827,7 +1350,8 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
           <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 bg-slate-950/60 border-t border-slate-800 text-xs text-slate-400">
             <div>
               Mostrando página <strong>{pagination.current_page}</strong> de{" "}
-              <strong>{pagination.total_pages}</strong> ({pagination.total_records.toLocaleString()} registros totales)
+              <strong>{pagination.total_pages}</strong> ({pagination.total_records.toLocaleString()}{" "}
+              registros totales)
               {sortField && (
                 <span className="ml-2 text-blue-400 font-mono text-[11px] inline-flex items-center gap-1">
                   (Ordenado por {sortField}{" "}
@@ -868,37 +1392,163 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
         </Card>
       )}
 
-      {/* Modal de Detalle del Log */}
+      {/* Modal de Detalle Forense del Log (US-01, US-02, US-03) */}
       <Dialog
         open={!!selectedLog}
         onClose={() => setSelectedLog(null)}
-        title={selectedLog?.sr_id || (isMRIView ? "Detalle de Evento GE MRI" : "Detalle de Evento GE CT99")}
-        description={`Código Ermes: ${selectedLog?.ermes_code || "N/A"} • Archivo: ${currentLoadedFile}`}
+        title={
+          selectedLog?.sr_id ||
+          (isMRIView ? "Detalle de Evento GE MRI" : "Detalle Forense de Evento GE CT99")
+        }
+        description={`Código Ermes: ${selectedLog?.ermes_code || "N/A"} • Archivo: ${
+          selectedLog?.source_filename || currentLoadedFile
+        }`}
       >
         {selectedLog && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between bg-slate-950 p-3 rounded-lg border border-slate-800">
-              <span className="text-xs text-slate-400">Nivel de Severidad:</span>
-              {getSeverityBadge(selectedLog.severity, selectedLog.severity_code)}
+            {/* US-03: Clasificación de Alarma y Severidad GE Original */}
+            <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs text-slate-400">Categoría de Alarma (US-03):</span>
+                {renderAlarmCategoryBadge(selectedLog, false)}
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400 pt-1.5 border-t border-slate-800/80">
+                <span>
+                  GE Original:{" "}
+                  <strong className="text-slate-200">
+                    {selectedLog.exception_class ? `${selectedLog.exception_class} / ` : ""}
+                    {selectedLog.original_severity || selectedLog.severity} (cod{" "}
+                    {selectedLog.severity_code})
+                  </strong>
+                </span>
+                {selectedLog.alarm_rule_reason && (
+                  <span className="text-cyan-300">{selectedLog.alarm_rule_reason}</span>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
-                <span className="text-slate-500 block mb-1">Fecha y Hora</span>
-                <span className="font-mono text-slate-200">
+                <span className="text-slate-500 block mb-1">Fecha / Hora (TZ sin confirmar)</span>
+                <span className="font-mono text-slate-200 block">
                   {selectedLog.timestamp || selectedLog.timestamp_formatted || selectedLog.date}
                 </span>
+                {selectedLog.timestamp_raw && (
+                  <span className="font-mono text-[10px] text-slate-500 block mt-0.5">
+                    Raw: {selectedLog.timestamp_raw}
+                  </span>
+                )}
               </div>
               <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
                 <span className="text-slate-500 block mb-1">Subsistema / Proceso</span>
-                <span className="font-medium text-blue-300">
+                <span className="font-medium text-blue-300 block">
                   {getHostDisplayName(selectedLog.host, selectedLog.process)}
                 </span>
+                {selectedLog.system_function && (
+                  <span className="font-mono text-[10px] text-slate-400 block mt-0.5">
+                    Función: {selectedLog.system_function}
+                  </span>
+                )}
               </div>
             </div>
 
+            {/* US-02: Panel de Contexto Clínico y Evidencia Técnica */}
+            {hasClinicalEvidence(selectedLog) && (
+              <div className="bg-cyan-950/25 border border-cyan-700/40 rounded-lg p-3 space-y-2 text-xs font-mono">
+                <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-bold flex items-center gap-1.5">
+                  <Stethoscope className="w-3.5 h-3.5" />
+                  Contexto Clínico y Evidencia Técnica (US-02)
+                </div>
+                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
+                  {(selectedLog.exam_series_scan || selectedLog.exam_number) && (
+                    <div>
+                      <span className="text-slate-400">Exam/Serie/Scan: </span>
+                      <span className="text-cyan-200 font-semibold">
+                        {selectedLog.exam_series_scan || selectedLog.exam_number}
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.scan_type && (
+                    <div>
+                      <span className="text-slate-400">Scan Type: </span>
+                      <span className="text-slate-200">{selectedLog.scan_type}</span>
+                    </div>
+                  )}
+                  {selectedLog.protocol && (
+                    <div>
+                      <span className="text-slate-400">Protocolo: </span>
+                      <span className="text-slate-200">{selectedLog.protocol}</span>
+                    </div>
+                  )}
+                  {selectedLog.scan_seq_id && (
+                    <div>
+                      <span className="text-slate-400">Scan Seq ID: </span>
+                      <span className="text-slate-200">{selectedLog.scan_seq_id}</span>
+                    </div>
+                  )}
+                  {selectedLog.channel && (
+                    <div>
+                      <span className="text-slate-400">Canal (Embrague/Línea): </span>
+                      <span className="text-amber-300 font-semibold">Canal {selectedLog.channel}</span>
+                    </div>
+                  )}
+                  {selectedLog.motor_position !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Posición Motor: </span>
+                      <span className="text-orange-300 font-semibold">
+                        {selectedLog.motor_position}
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.encoder_position !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Posición Encoder: </span>
+                      <span className="text-orange-300 font-semibold">
+                        {selectedLog.encoder_position}
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.target_position !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Objetivo (Target): </span>
+                      <span className="text-cyan-300 font-semibold">
+                        {selectedLog.target_position}
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.requested_bytes !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Bytes Solicitados: </span>
+                      <span className="text-rose-300 font-semibold">
+                        {selectedLog.requested_bytes.toLocaleString()} B
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.requested_images !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Reserva Imágenes: </span>
+                      <span className="text-rose-300 font-semibold">
+                        {selectedLog.allocated_images ?? 0} asignadas / {selectedLog.requested_images}{" "}
+                        solicitadas
+                      </span>
+                    </div>
+                  )}
+                  {selectedLog.completed_images !== undefined && (
+                    <div>
+                      <span className="text-slate-400">Imágenes Completadas: </span>
+                      <span className="text-emerald-300 font-semibold">
+                        {selectedLog.completed_images} ({selectedLog.scan_mode || "Estudio"})
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Panel Enriquecido de Diagnóstico MRI */}
-            {(selectedLog.multicoil_channel || selectedLog.prescan_status || selectedLog.successful_scans !== undefined) && (
+            {(selectedLog.multicoil_channel ||
+              selectedLog.prescan_status ||
+              selectedLog.successful_scans !== undefined) && (
               <div className="bg-purple-950/30 border border-purple-700/40 rounded-lg p-3 space-y-2 text-xs font-mono">
                 <div className="text-[10px] uppercase tracking-wider text-purple-300 font-bold">
                   Telemetría Extraída (MRI Ermes Parser)
@@ -906,13 +1556,17 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                 {selectedLog.multicoil_channel && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Canal Afectado:</span>
-                    <span className="text-rose-300 font-semibold">{selectedLog.multicoil_channel}</span>
+                    <span className="text-rose-300 font-semibold">
+                      {selectedLog.multicoil_channel}
+                    </span>
                   </div>
                 )}
                 {selectedLog.multicoil_current && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Corriente Bias:</span>
-                    <span className="text-rose-300 font-semibold">{selectedLog.multicoil_current}</span>
+                    <span className="text-rose-300 font-semibold">
+                      {selectedLog.multicoil_current}
+                    </span>
                   </div>
                 )}
                 {selectedLog.multicoil_mask && (
@@ -924,14 +1578,17 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                 {selectedLog.prescan_status && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Estado Prescan:</span>
-                    <span className="text-amber-300 font-semibold">{selectedLog.prescan_status}</span>
+                    <span className="text-amber-300 font-semibold">
+                      {selectedLog.prescan_status}
+                    </span>
                   </div>
                 )}
                 {selectedLog.successful_scans !== undefined && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Adquisiciones Reportadas:</span>
                     <span className="text-cyan-300 font-semibold">
-                      {selectedLog.successful_scans} exitosos / {selectedLog.failed_scans ?? 0} fallidos
+                      {selectedLog.successful_scans} exitosos / {selectedLog.failed_scans ?? 0}{" "}
+                      fallidos
                     </span>
                   </div>
                 )}
@@ -940,34 +1597,75 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
 
             <div className="space-y-1.5">
               <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                Mensaje de Diagnóstico / Detalle
+                Mensaje Completo de Diagnóstico
               </label>
               <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-slate-200 whitespace-pre-wrap max-h-40 overflow-y-auto">
                 {selectedLog.message || "Sin mensaje técnico disponible"}
               </div>
             </div>
 
-            {(selectedLog.source_file || selectedLog.device || selectedLog.process) && (
-              <div className="bg-slate-950/40 p-3 rounded-lg border border-slate-800/60 space-y-1 text-xs font-mono text-slate-400">
+            {/* US-01: Trazabilidad Forense al Archivo Fuente */}
+            <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80 space-y-1.5 text-[11px] font-mono text-slate-400">
+              <div className="text-[10px] uppercase tracking-wider text-slate-300 font-bold flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Fingerprint className="w-3.5 h-3.5 text-cyan-400" />
+                  Trazabilidad Forense (US-01)
+                </span>
+                {selectedLog.raw_block && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRawBlock((v) => !v)}
+                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-normal normal-case"
+                  >
+                    <Code2 className="w-3 h-3" />
+                    {showRawBlock ? "Ocultar bloque SR..EN" : "Ver bloque original SR..EN"}
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                <div>
+                  <span className="text-slate-500">Archivo:</span>{" "}
+                  {selectedLog.source_filename || currentLoadedFile}
+                </div>
+                {selectedLog.line_start ? (
+                  <div>
+                    <span className="text-slate-500">Posición:</span> Líneas{" "}
+                    {selectedLog.line_start}–{selectedLog.line_end} (offset{" "}
+                    {selectedLog.byte_offset ?? 0} B, {selectedLog.byte_length ?? 0} B)
+                  </div>
+                ) : null}
+                <div>
+                  <span className="text-slate-500">Epoch / Seq:</span> {selectedLog.epoch ?? "N/A"}{" "}
+                  {selectedLog.event_seq ? `(seq ${selectedLog.event_seq})` : ""}
+                </div>
                 {selectedLog.source_file && (
                   <div>
-                    <span className="text-slate-500">Origen:</span> {selectedLog.source_file}
+                    <span className="text-slate-500">Código Fuente GE:</span>{" "}
+                    {selectedLog.source_file}
                     {selectedLog.source_line ? `:${selectedLog.source_line}` : ""}
                   </div>
                 )}
-                {selectedLog.process && (
-                  <div>
-                    <span className="text-slate-500">Proceso:</span> {selectedLog.process} (Host: {selectedLog.host})
+                {(selectedLog.file_sha256 || fileMeta?.file_sha256) && (
+                  <div className="sm:col-span-2 truncate" title={selectedLog.file_sha256 || fileMeta?.file_sha256}>
+                    <span className="text-slate-500">SHA-256:</span>{" "}
+                    {selectedLog.file_sha256 || fileMeta?.file_sha256}
                   </div>
                 )}
                 {selectedLog.serial_number && (
-                  <div>
+                  <div className="sm:col-span-2">
                     <span className="text-slate-500">Serie / Dev:</span> {selectedLog.device} (S/N:{" "}
                     {selectedLog.serial_number})
                   </div>
                 )}
               </div>
-            )}
+
+              {showRawBlock && selectedLog.raw_block && (
+                <pre className="mt-2 p-2.5 rounded bg-black/70 border border-slate-800 text-[10px] text-slate-300 overflow-x-auto max-h-48 whitespace-pre-wrap">
+                  {selectedLog.raw_block}
+                </pre>
+              )}
+            </div>
 
             <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-800">
               <Button
@@ -976,7 +1674,11 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraMRI ? `\n$
                 onClick={handleCopyJson}
                 className="w-full sm:w-auto gap-1.5 text-xs"
               >
-                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
                 {copied ? "Copiado" : "Copiar JSON"}
               </Button>
 

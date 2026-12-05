@@ -203,17 +203,56 @@ export interface LogFileInfo {
   mod_time: string
 }
 
+export type AlarmCategory = "CRITICAL" | "MAJOR" | "MINOR" | "WARNING" | "INFO" | string
+
+export interface AlarmCategoryCounts {
+  total_records: number
+  total_alarms: number
+  distinct_codes: number
+  critical: number
+  major: number
+  minor: number
+  warning: number
+  info: number
+}
+
+export interface FileTraceMeta {
+  filename: string
+  file_sha256: string
+  total_bytes: number
+  total_lines: number
+  total_records: number
+  distinct_codes: number
+  first_timestamp?: string
+  last_timestamp?: string
+  first_epoch?: number
+  last_epoch?: number
+  timezone_status: string
+  mitf_version: string
+}
+
 export interface LogEntry {
   sr_id?: string
   date: string
   timestamp?: string
   timestamp_iso?: string
   timestamp_formatted?: string
+  timestamp_raw?: string
   timestamp_epoch?: number
   epoch?: number
+  event_seq?: number
+  timezone_status?: string
   ermes_code: string
   severity: string
   severity_code: number
+  // US-01 / US-03: Severidad original GE y 4 categorías de alarma
+  exception_class?: string
+  original_severity?: string
+  system_function?: string
+  alarm_category?: AlarmCategory
+  alarm_category_label?: string
+  is_alarm?: boolean
+  alarm_rule_reason?: string
   host: string
   process: string
   source_file: string
@@ -222,9 +261,35 @@ export interface LogEntry {
   device?: string
   serial_number?: string
   tube_health_index?: string
-  accumulated_scans?: number
+  accumulated_scans?: number | string
   slice_count?: number
+  total_slice_count?: string
   tube_heat_load?: string
+  // US-01: Trazabilidad forense al archivo fuente
+  source_filename?: string
+  file_sha256?: string
+  line_start?: number
+  line_end?: number
+  byte_offset?: number
+  byte_length?: number
+  raw_block?: string
+  // US-02: Contexto clínico y evidencia técnica extraída
+  scan_type?: string
+  scan_mode?: string
+  exam_number?: string
+  series_number?: string
+  scan_number?: string
+  exam_series_scan?: string
+  scan_seq_id?: string
+  protocol?: string
+  channel?: string
+  motor_position?: number
+  encoder_position?: number
+  target_position?: number
+  requested_bytes?: number
+  requested_images?: number
+  allocated_images?: number
+  completed_images?: number
   // Campos enriquecidos MRI (gesys_lx-mr.log)
   modality_tag?: string
   mri_category?: string
@@ -251,6 +316,8 @@ export interface PaginatedLogsResponse {
   server_info?: ServerInfo & { current_file?: string; modality?: string }
   current_file?: string
   mri_stats?: MRILogStats
+  file_meta?: FileTraceMeta
+  alarm_summary?: AlarmCategoryCounts
 }
 
 export interface SSHTestResponse {

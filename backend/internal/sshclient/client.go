@@ -430,6 +430,17 @@ func (c *SSHClient) ReadLogFile(filename string, lines int) (string, error) {
 	return c.ExecuteCommand(cmd)
 }
 
+// ReadFullLogFile lee el contenido íntegro de un archivo de log remoto sin truncar (US-01: SHA-256 y conteos exactos).
+func (c *SSHClient) ReadFullLogFile(filename string) (string, error) {
+	targetPath, err := c.sanitizeFilename(filename)
+	if err != nil {
+		return "", err
+	}
+
+	cmd := fmt.Sprintf(`cat "%s"`, targetPath)
+	return c.ExecuteCommand(cmd)
+}
+
 // StreamLogFile ejecuta 'tail -f' en el archivo remoto y envía las líneas nuevas por el canal.
 func (c *SSHClient) StreamLogFile(ctx context.Context, filename string, outputChan chan<- string) error {
 	targetPath, err := c.sanitizeFilename(filename)

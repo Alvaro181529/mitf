@@ -115,17 +115,19 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	lines := 0 // 0 = default inteligente según tipo de log
+	lines := 0 // 0 = lectura íntegra del archivo para trazabilidad SHA-256 y conteos exactos (US-01)
 	if lStr := r.URL.Query().Get("lines"); lStr != "" {
 		if l, err := strconv.Atoi(lStr); err == nil && l >= 0 {
 			lines = l
 		}
 	}
-	if lines == 0 && strings.Contains(targetFile, "gesys_lx-mr") {
-		lines = 25000 // Leer el historial completo del resonador (~20k líneas / 365KB)
-	}
 
-	content, err := client.ReadLogFile(targetFile, lines)
+	var content string
+	if lines > 0 {
+		content, err = client.ReadLogFile(targetFile, lines)
+	} else {
+		content, err = client.ReadFullLogFile(targetFile)
+	}
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"error": fmt.Sprintf("Error al leer archivo de log %s: %v", targetFile, err),
@@ -142,7 +144,7 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	records, err := parser.ParseCT99String(content, 0)
+	records, fileMeta, alarmSummary, err := parser.ParseCT99WithMeta(content, targetFile, 0)
 	if err != nil {
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
 			"error": fmt.Sprintf("Error parseando contenido de log: %v", err),
@@ -165,11 +167,10 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 		if serverCfg != nil && serverCfg.ID > 0 {
 			sID = serverCfg.ID
 		}
-		go func(id int64, recs []parser.GELogRecord, file, rawContent string, linesRead int) {
-			checksum := database.ComputeChecksum(rawContent)
+		go func(id int64, recs []parser.GELogRecord, file, rawContent, checksum string, linesRead int) {
 			newInserted, _ := h.logStorage.SaveParsedLogs(id, recs)
 			_ = h.logStorage.RecordFileSyncStatus(id, file, "", fmt.Sprintf("%d bytes", len(rawContent)), "", checksum, linesRead, len(recs), newInserted)
-		}(sID, records, targetFile, content, lines)
+		}(sID, records, targetFile, content, fileMeta.FileSHA256, lines)
 	}
 
 	// Estadísticas de eventos MRI (antes de filtrar para mostrar totales globales del archivo)
@@ -212,10 +213,12 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 3. Respuesta JSON esperada por Next.js
 	response := map[string]interface{}{
-		"data":         paged,
-		"pagination":   paginationMeta,
-		"server_info":  serverInfo,
-		"current_file": targetFile,
+		"data":          paged,
+		"pagination":    paginationMeta,
+		"server_info":   serverInfo,
+		"current_file":  targetFile,
+		"file_meta":     fileMeta,
+		"alarm_summary": alarmSummary,
 	}
 	if mriStats != nil {
 		response["mri_stats"] = mriStats

@@ -213,6 +213,21 @@ func (r *DBRepository) migrate() error {
 	CREATE INDEX IF NOT EXISTS idx_parsed_logs_host ON parsed_logs(host);
 	CREATE INDEX IF NOT EXISTS idx_parsed_logs_epoch ON parsed_logs(epoch DESC);
 
+	-- Columnas de trazabilidad forense, contexto clínico y clasificación en 4 categorías (US-01..US-03)
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS source_filename VARCHAR(255) DEFAULT '';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS file_sha256 VARCHAR(64) DEFAULT '';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS line_start INTEGER DEFAULT 0;
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS line_end INTEGER DEFAULT 0;
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS byte_offset BIGINT DEFAULT 0;
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS event_seq INTEGER DEFAULT 0;
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS exception_class VARCHAR(100) DEFAULT '';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS original_severity VARCHAR(100) DEFAULT '';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS alarm_category VARCHAR(30) DEFAULT 'INFO';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS exam_series_scan VARCHAR(60) DEFAULT '';
+	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS channel VARCHAR(30) DEFAULT '';
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_alarm_category ON parsed_logs(alarm_category);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_exam_series_scan ON parsed_logs(exam_series_scan);
+
 	-- Tabla de rutinas de calentamiento parseadas
 	CREATE TABLE IF NOT EXISTS parsed_tube_warmup (
 		id BIGSERIAL PRIMARY KEY,

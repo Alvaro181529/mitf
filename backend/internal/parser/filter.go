@@ -9,14 +9,17 @@ import (
 
 // FilterOptions mapea las opciones de búsqueda y paginación recibidas desde la petición HTTP.
 type FilterOptions struct {
-	Severity string `json:"severity"` // Filtra por nivel numérico (ej: "2", "3") o texto ("Pri/Soft", "Error", "Warn")
-	Host     string `json:"host"`     // Filtra por el host o subsistema (ej: "tubemgr", "tgp", "Table Gantry Processor")
-	Search   string `json:"search"`   // Búsqueda por coincidencia de texto en mensaje, código Ermes, archivo .cxx, SR_ID o dispositivo
-	Device   string `json:"device"`   // Filtra por componente de hardware (ej: "X-Ray Tube")
-	Date     string `json:"date"`     // Filtra por fecha (ej: "2026-09-14", "Sep  3", etc.)
-	Category string `json:"category"` // Filtra por categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE)
-	Page     int    `json:"page"`     // Número de página actual (Default: 1)
-	Limit    int    `json:"limit"`    // Cantidad de registros por página (Default: 20, Max: 100)
+	Severity      string `json:"severity"`       // Filtra por nivel numérico (ej: "2", "3") o texto ("Pri/Soft", "Error", "Warn")
+	AlarmCategory string `json:"alarm_category"` // US-03: Filtra por las 4 categorías de alarma ("CRITICAL", "MAJOR", "MINOR", "WARNING", "INFO", "ALARMS")
+	Host          string `json:"host"`           // Filtra por el host o subsistema (ej: "tubemgr", "tgp", "Table Gantry Processor")
+	Search        string `json:"search"`         // Búsqueda por coincidencia de texto en mensaje, código Ermes, archivo .cxx, SR_ID, examen o dispositivo
+	Device        string `json:"device"`         // Filtra por componente de hardware (ej: "X-Ray Tube")
+	Date          string `json:"date"`           // Filtra por fecha (ej: "2026-09-14", "Sep  3", etc.)
+	Category      string `json:"category"`       // Filtra por categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE)
+	Exam          string `json:"exam"`           // US-02: Filtra por examen o triple exam/series/scan (ej: "34865", "34865/1/1")
+	ErmesCode     string `json:"ermes_code"`     // Filtra por código Ermes específico (ej: "260134640")
+	Page          int    `json:"page"`           // Número de página actual (Default: 1)
+	Limit         int    `json:"limit"`          // Cantidad de registros por página (Default: 20, Max: 100)
 }
 
 // PaginationMeta contiene los metadatos de paginación para el frontend (Next.js / React).
@@ -57,30 +60,42 @@ func ParseFilterOptions(r *http.Request) FilterOptions {
 		}
 	}
 
+	ermesCode := strings.TrimSpace(q.Get("ermes_code"))
+	if ermesCode == "" {
+		ermesCode = strings.TrimSpace(q.Get("code"))
+	}
+
 	return FilterOptions{
-		Severity: strings.TrimSpace(q.Get("severity")),
-		Host:     strings.TrimSpace(q.Get("host")),
-		Device:   strings.TrimSpace(q.Get("device")),
-		Search:   strings.TrimSpace(q.Get("search")),
-		Date:     strings.TrimSpace(q.Get("date")),
-		Category: strings.TrimSpace(q.Get("category")),
-		Page:     page,
-		Limit:    limit,
+		Severity:      strings.TrimSpace(q.Get("severity")),
+		AlarmCategory: strings.TrimSpace(q.Get("alarm_category")),
+		Host:          strings.TrimSpace(q.Get("host")),
+		Device:        strings.TrimSpace(q.Get("device")),
+		Search:        strings.TrimSpace(q.Get("search")),
+		Date:          strings.TrimSpace(q.Get("date")),
+		Category:      strings.TrimSpace(q.Get("category")),
+		Exam:          strings.TrimSpace(q.Get("exam")),
+		ErmesCode:     ermesCode,
+		Page:          page,
+		Limit:         limit,
 	}
 }
 
 // ApplyFilters evalúa las condiciones de búsqueda en memoria mediante comprobaciones case-insensitive.
 func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
-	if opts.Severity == "" && opts.Host == "" && opts.Device == "" && opts.Search == "" && opts.Date == "" && opts.Category == "" {
+	if opts.Severity == "" && opts.AlarmCategory == "" && opts.Host == "" && opts.Device == "" &&
+		opts.Search == "" && opts.Date == "" && opts.Category == "" && opts.Exam == "" && opts.ErmesCode == "" {
 		return records
 	}
 
 	severityLower := strings.ToLower(opts.Severity)
+	alarmCatUpper := strings.ToUpper(strings.TrimSpace(opts.AlarmCategory))
 	hostLower := strings.ToLower(opts.Host)
 	deviceLower := strings.ToLower(opts.Device)
 	searchLower := strings.ToLower(opts.Search)
 	dateLower := strings.ToLower(opts.Date)
 	categoryUpper := strings.ToUpper(opts.Category)
+	examLower := strings.ToLower(opts.Exam)
+	ermesLower := strings.ToLower(opts.ErmesCode)
 
 	var filtered []GELogRecord
 
@@ -90,7 +105,9 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 			matchSeverity := false
 			if strconv.Itoa(rec.SeverityCode) == severityLower {
 				matchSeverity = true
-			} else if strings.Contains(strings.ToLower(rec.Severity), severityLower) {
+			} else if strings.Contains(strings.ToLower(rec.Severity), severityLower) ||
+				strings.Contains(strings.ToLower(rec.OriginalSeverity), severityLower) ||
+				strings.Contains(strings.ToLower(rec.ExceptionClass), severityLower) {
 				matchSeverity = true
 			} else {
 				switch severityLower {
@@ -111,6 +128,35 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 			}
 			if !matchSeverity {
 				continue
+			}
+		}
+
+		// 1b. Filtro por las 4 categorías de alarma normalizadas (US-03)
+		if alarmCatUpper != "" {
+			recCat := strings.ToUpper(strings.TrimSpace(rec.AlarmCategory))
+			if recCat == "" {
+				tmp := rec
+				recCat, _, _, _ = ClassifyAlarmCategory(&tmp)
+			}
+			if alarmCatUpper == "ALARMS" || alarmCatUpper == "ALL_ALARMS" {
+				if recCat == AlarmCategoryInfo {
+					continue
+				}
+			} else {
+				normalizedTarget := alarmCatUpper
+				switch alarmCatUpper {
+				case "CRITICA", "CRÍTICA", "CRITICAS", "CRÍTICAS":
+					normalizedTarget = AlarmCategoryCritical
+				case "MAYOR", "MAYORES":
+					normalizedTarget = AlarmCategoryMajor
+				case "MENOR", "MENORES":
+					normalizedTarget = AlarmCategoryMinor
+				case "WARNINGS", "AVISO", "AVISOS":
+					normalizedTarget = AlarmCategoryWarning
+				}
+				if recCat != normalizedTarget {
+					continue
+				}
 			}
 		}
 
@@ -138,20 +184,40 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 			}
 		}
 
-		// 5. Búsqueda por coincidencia de texto (Search)
-		// Mensaje, código Ermes, archivo .cxx, SR_ID o dispositivo
+		// 5. Filtro por Examen / Serie / Scan (US-02)
+		if examLower != "" {
+			if !strings.Contains(strings.ToLower(rec.ExamSeriesScan), examLower) &&
+				!strings.Contains(strings.ToLower(rec.ExamNumber), examLower) {
+				continue
+			}
+		}
+
+		// 6. Filtro por Código Ermes exacto/contenido
+		if ermesLower != "" {
+			if !strings.Contains(strings.ToLower(rec.ErmesCode), ermesLower) {
+				continue
+			}
+		}
+
+		// 7. Búsqueda por coincidencia de texto (Search)
+		// Mensaje, código Ermes, archivo .cxx, SR_ID, dispositivo, examen/serie/scan, clase/categoría
 		if searchLower != "" {
 			matchSearch := strings.Contains(strings.ToLower(rec.Message), searchLower) ||
 				strings.Contains(strings.ToLower(rec.ErmesCode), searchLower) ||
 				strings.Contains(strings.ToLower(rec.SourceFile), searchLower) ||
 				strings.Contains(strings.ToLower(rec.SRID), searchLower) ||
-				strings.Contains(strings.ToLower(rec.Device), searchLower)
+				strings.Contains(strings.ToLower(rec.Device), searchLower) ||
+				strings.Contains(strings.ToLower(rec.ExamSeriesScan), searchLower) ||
+				strings.Contains(strings.ToLower(rec.ExamNumber), searchLower) ||
+				strings.Contains(strings.ToLower(rec.ExceptionClass), searchLower) ||
+				strings.Contains(strings.ToLower(rec.OriginalSeverity), searchLower) ||
+				strings.Contains(strings.ToLower(rec.AlarmCategoryLbl), searchLower)
 			if !matchSearch {
 				continue
 			}
 		}
 
-		// 6. Filtro por Categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE, SCAN_COUNTERS)
+		// 8. Filtro por Categoría MRI (ej: MULTICOIL_BIAS_FAULT, PRESCAN_FAILURE, SCAN_COUNTERS)
 		if categoryUpper != "" {
 			if strings.ToUpper(rec.MRICategory) != categoryUpper {
 				continue

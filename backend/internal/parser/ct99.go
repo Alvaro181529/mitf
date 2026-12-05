@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// GELogRecord representa un registro individual extraído del archivo de logs gesys_ct99.log.
+// GELogRecord representa un registro individual extraído del archivo de logs gesys_ct99.log (o gesys_lx-mr.log).
 type GELogRecord struct {
 	SRID              string `json:"sr_id"`                   // Identificador del bloque: "SR 409"
 	Date              string `json:"date"`                    // Fecha original: "Thu Sep 3 16:19:13 2026"
@@ -18,9 +18,18 @@ type GELogRecord struct {
 	TimestampISO      string `json:"timestamp_iso"`           // Formato ISO-8601 UTC: "2026-09-03T16:19:13Z"
 	Epoch             int64  `json:"epoch"`                   // Timestamp en formato Unix Epoch
 	TimestampRaw      string `json:"timestamp_raw,omitempty"` // Texto original sin alteración: "Mon Sep 14 17:11:27 2026"
+	EventSeq          int    `json:"event_seq"`               // Secuencia intra-segundo (col 2 del encabezado)
+	TimezoneStatus    string `json:"timezone_status,omitempty"`
 	ErmesCode         string `json:"ermes_code"`
 	SeverityCode      int    `json:"severity_code"`
-	Severity          string `json:"severity"` // "Info", "Pri/Soft" (Warn), "Pri/Hard" (Error), "Fatal"
+	Severity          string `json:"severity"`                    // Clase/severidad legible: "Info", "Pri/Soft", "Pri/Hard", "Fatal", "Primary", etc.
+	ExceptionClass    string `json:"exception_class,omitempty"`   // Clase GE original en cuerpo: "Abort", "Safe State", "Secondary"
+	OriginalSeverity  string `json:"original_severity,omitempty"` // Severidad GE original en cuerpo: "Primary", "Secondary", "Pri/Soft", "Sec/Soft"
+	SystemFunction    string `json:"system_function,omitempty"`   // Función del subsistema reportada en cuerpo
+	AlarmCategory     string `json:"alarm_category,omitempty"`    // US-03: "CRITICAL", "MAJOR", "MINOR", "WARNING", "INFO"
+	AlarmCategoryLbl  string `json:"alarm_category_label,omitempty"`
+	IsAlarm           bool   `json:"is_alarm"`
+	AlarmRuleReason   string `json:"alarm_rule_reason,omitempty"`
 	Host              string `json:"host"`
 	Process           string `json:"process,omitempty"`
 	SourceFile        string `json:"source_file,omitempty"`
@@ -34,15 +43,43 @@ type GELogRecord struct {
 	GantryRevolutions string `json:"gantry_revolutions,omitempty"`
 	TubeTemperature   string `json:"tube_temperature,omitempty"`
 	Message           string `json:"message"`
+
+	// Trazabilidad forense al archivo fuente (US-01)
+	SourceFilename string `json:"source_filename,omitempty"` // Nombre del archivo origen (ej: "gesys_ct99.log")
+	FileSHA256     string `json:"file_sha256,omitempty"`     // SHA-256 hexadecimal del archivo fuente
+	LineStart      int    `json:"line_start,omitempty"`      // Línea inicial 1-indexed del bloque SR..EN
+	LineEnd        int    `json:"line_end,omitempty"`        // Línea final 1-indexed del bloque SR..EN
+	ByteOffset     int64  `json:"byte_offset"`               // Desplazamiento exacto en bytes del bloque
+	ByteLength     int    `json:"byte_length,omitempty"`     // Longitud en bytes del bloque original
+	RawBlock       string `json:"raw_block,omitempty"`       // Bloque íntegro original SR..EN sin truncar
+
+	// Contexto clínico y evidencia técnica extraída (US-02)
+	ScanType        string `json:"scan_type,omitempty"`        // Ej: "Scout Scan", "Helical Scan", "Axial Scan"
+	ScanMode        string `json:"scan_mode,omitempty"`        // Ej: "Scout", "Helical", "Axial"
+	ExamNumber      string `json:"exam_number,omitempty"`      // Ej: "34865", "34965", "34966"
+	SeriesNumber    string `json:"series_number,omitempty"`    // Ej: "1", "2"
+	ScanNumber      string `json:"scan_number,omitempty"`      // Ej: "1", "2"
+	ExamSeriesScan  string `json:"exam_series_scan,omitempty"` // Ej: "34865/1/1"
+	ScanSeqID       string `json:"scan_seq_id,omitempty"`      // Ej: "156000"
+	Protocol        string `json:"protocol,omitempty"`         // Ej: "7.6"
+	Channel         string `json:"channel,omitempty"`          // Ej: "2" (embrague/canal)
+	MotorPosition   *int   `json:"motor_position,omitempty"`   // Ej: 7741 (colimador / filtro B)
+	EncoderPosition *int   `json:"encoder_position,omitempty"` // Ej: 7727 (colimador / filtro B)
+	TargetPosition  *int   `json:"target_position,omitempty"`  // Ej: 7742 (posición objetivo)
+	RequestedBytes  *int64 `json:"requested_bytes,omitempty"`  // Ej: 344960000 (reserva de imágenes)
+	RequestedImages *int   `json:"requested_images,omitempty"` // Ej: 625 (imágenes solicitadas)
+	AllocatedImages *int   `json:"allocated_images,omitempty"` // Ej: 0 (imágenes asignadas)
+	CompletedImages *int   `json:"completed_images,omitempty"` // Ej: 98, 32, 71 (imágenes completadas)
+
 	// Campos enriquecidos para Resonancia Magnética (MRI)
-	ModalityTag       string `json:"modality_tag,omitempty"`
-	MRICategory       string `json:"mri_category,omitempty"`
-	MulticoilChannel  string `json:"multicoil_channel,omitempty"`
-	MulticoilCurrent  string `json:"multicoil_current,omitempty"`
-	MulticoilMask     string `json:"multicoil_mask,omitempty"`
-	PrescanStatus     string `json:"prescan_status,omitempty"`
-	SuccessfulScans   *int   `json:"successful_scans,omitempty"`
-	FailedScans       *int   `json:"failed_scans,omitempty"`
+	ModalityTag      string `json:"modality_tag,omitempty"`
+	MRICategory      string `json:"mri_category,omitempty"`
+	MulticoilChannel string `json:"multicoil_channel,omitempty"`
+	MulticoilCurrent string `json:"multicoil_current,omitempty"`
+	MulticoilMask    string `json:"multicoil_mask,omitempty"`
+	PrescanStatus    string `json:"prescan_status,omitempty"`
+	SuccessfulScans  *int   `json:"successful_scans,omitempty"`
+	FailedScans      *int   `json:"failed_scans,omitempty"`
 }
 
 // MRILogStats resume los eventos críticos detectados en gesys_lx-mr.log.
@@ -67,6 +104,9 @@ var (
 
 	// Regex de extracción clave-valor en cuerpo
 	reErmesHash         = regexp.MustCompile(`(?i)Ermes\s*#\s*:\s*(\w+)`)
+	reExceptionClassSev = regexp.MustCompile(`(?i)Exception\s+Class\s*:\s*(.+?)\s+Severity\s*:\s*(.+)`)
+	reSystemFunction    = regexp.MustCompile(`(?i)^Function\s*:\s*(.+)`)
+	reScanSeqID         = regexp.MustCompile(`(?i)^Scan\s+Seq\s+Id\s*:\s*(\S+)`)
 	reDevice            = regexp.MustCompile(`(?i)Device\s*:\s*(.+)`)
 	reSerialNumber      = regexp.MustCompile(`(?i)Serial\s+Number\s*:\s*(.+)`)
 	reTubeHealthIndex   = regexp.MustCompile(`(?i)Tube\s+Health\s+Index\s*:\s*([\d\.]+\s*%?)`)
@@ -76,6 +116,24 @@ var (
 	reMasAccumulated    = regexp.MustCompile(`(?i)(?:reports\s+a\s+total\s+of\s+([\d\.]+)\s*ma\*?s|mAs\s*(?:Accumulated)?\s*:\s*([\d\.]+))`)
 	reGantryRevolutions = regexp.MustCompile(`(?i)Total\s+No\.\s+of\s+Gantry\s+Revolutions\s*:\s*(\d+)`)
 	reTubeTemp          = regexp.MustCompile(`(?i)Tube\s+temperature\s+.*?([\d\.]+)\s*degrees\s+Celsius`)
+
+	// Regex US-02: Extracción de contexto clínico (Exam/Series/Scan, Canal, Colimador, Reserva, Imágenes)
+	reScanTypeTriple  = regexp.MustCompile(`(?i)^Scan\s+Type\s*:\s*([^:]+?)\s*:\s*(\d+)\s*/\s*(\d+)\s*/\s*(\d+)`)
+	reExamSeriesKV    = regexp.MustCompile(`(?i)\bexam\s*=\s*(\d+)\s*,\s*series\s*=\s*(\d+)(?:\s*,\s*(?:seqnum|scan)\s*=\s*(\d+))?`)
+	reNumSlicesKV     = regexp.MustCompile(`(?i)\bnumslices\s*=\s*(\d+)`)
+	reProspectiveExam = regexp.MustCompile(`(?i)(?:End:\s*)?(?:Prospective|Retrospective)\s+Exam\s*:\s*(\d+)(?:\s*:\s*Protocol\s*:\s*([^\r\n:]+))?`)
+	reSeriesImages    = regexp.MustCompile(`(?i)Series\s*:\s*(\d+)\s*:\s*(?:Scans\s*:\s*(\d+)\s*:\s*)?Images\s*:\s*(\d+)`)
+	reGenericTriple   = regexp.MustCompile(`(?i)(?:scan|exam|study)\s*[:#]?\s*(\d{4,7})/(\d+)/(\d+)`)
+	reClutchChannel   = regexp.MustCompile(`(?i)clutch\s+line\s+(?:forward|reverse)\s+(\d+)`)
+	reGenericChannel  = regexp.MustCompile(`(?i)\b(?:channel|canal|ch)\s*[:#]?\s*(\d+)\b`)
+	reMotorPos        = regexp.MustCompile(`(?i)\bmotor(?:\s+pos(?:ition)?)?\s*[:=]?\s*(-?\d+)`)
+	reEncoderPos      = regexp.MustCompile(`(?i)\bencoder(?:\s+pos(?:ition)?)?\s*[:=]?\s*(-?\d+)`)
+	reTargetPos       = regexp.MustCompile(`(?i)\b(?:target|commanded|cmd|desired|goal|objetivo)(?:\s+pos(?:ition)?)?\s*[:=]?\s*(-?\d+)`)
+	reAllocBytes      = regexp.MustCompile(`(?i)image\s+space\s+allocation\s+failed[^\d]*size\s*[:=]?\s*(\d+)`)
+	reAllocImages     = regexp.MustCompile(`(?i)allocate\s+image\s+space\s+for\s+(\d+)\s+images?,\s*allocated\s+(\d+)\s+images?`)
+	reHelicalImages   = regexp.MustCompile(`(?i)(\d+)\s+(?:helical\s+)?images?\s+(?:completed|reconstructed|acquired)`)
+
+	// Regex MRI
 	reMRMulticoilChannel = regexp.MustCompile(`(?i)(MCD\d+\s+Channel\s+\d+\s+of\s+\d+)`)
 	reMRMulticoilVal     = regexp.MustCompile(`(?i)Value:\s*([\d\.]+\s*mA)\s+Limit:\s*([\d\.]+\s*mA)`)
 	reMRFailedMask       = regexp.MustCompile(`(?i)Mask\s+of\s+failed\s+channels:\s*(0x[0-9a-fA-F]+)`)
@@ -97,6 +155,10 @@ func MapSeverity(code int) string {
 		return "Pri/Hard"
 	case 4:
 		return "Fatal"
+	case 6:
+		return "System/Usage"
+	case 7:
+		return "Sec/Soft"
 	default:
 		return "Unknown"
 	}
@@ -150,51 +212,79 @@ func ParseAndFormatTimestamp(raw string, existingEpoch int64) (string, string, s
 	return raw, "", raw, existingEpoch
 }
 
-// ParseCT99Logs lee un reader línea por línea mediante bufio.Scanner
-// procesando los bloques delimitados por SR [ID] y EN [ID].
+// ParseCT99Logs lee un reader línea por línea mediante bufio.Reader para conservar
+// con exactitud el número de línea y el desplazamiento en bytes (US-01) de cada bloque SR..EN.
 func ParseCT99Logs(r io.Reader, maxRecords int) ([]GELogRecord, error) {
-	scanner := bufio.NewScanner(r)
-	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
+	reader := bufio.NewReaderSize(r, 64*1024)
 
 	var records []GELogRecord
 	var currentID string
 	var inBlock bool
 	var blockLines []string
+	var rawBlockBuilder strings.Builder
 
-	for scanner.Scan() {
-		line := scanner.Text()
-		trimmed := strings.TrimSpace(line)
+	var lineNum int
+	var currentByteOffset int64
+	var blockStartLine int
+	var blockStartByte int64
 
-		if !inBlock {
-			if matches := reBlockHeader.FindStringSubmatch(trimmed); len(matches) > 1 {
-				inBlock = true
-				currentID = matches[1]
-				blockLines = []string{line}
-			}
-			continue
-		}
+	for {
+		rawLine, err := reader.ReadString('\n')
+		if len(rawLine) > 0 {
+			lineNum++
+			lineByteLen := int64(len(rawLine))
+			cleanLine := strings.TrimRight(rawLine, "\r\n")
+			trimmed := strings.TrimSpace(cleanLine)
 
-		blockLines = append(blockLines, line)
+			if !inBlock {
+				if matches := reBlockHeader.FindStringSubmatch(trimmed); len(matches) > 1 {
+					inBlock = true
+					currentID = matches[1]
+					blockStartLine = lineNum
+					srIdx := strings.Index(rawLine, "SR ")
+					if srIdx < 0 {
+						srIdx = 0
+					}
+					blockStartByte = currentByteOffset + int64(srIdx)
+					blockLines = []string{cleanLine}
+					rawBlockBuilder.Reset()
+					rawBlockBuilder.WriteString(rawLine[srIdx:])
+				}
+			} else {
+				blockLines = append(blockLines, cleanLine)
+				rawBlockBuilder.WriteString(rawLine)
 
-		if matches := reBlockFooter.FindStringSubmatch(trimmed); len(matches) > 1 {
-			footerID := matches[1]
-			if footerID == currentID {
-				record := parseSingleBlock(currentID, blockLines)
-				records = append(records, record)
+				if matches := reBlockFooter.FindStringSubmatch(trimmed); len(matches) > 1 {
+					footerID := matches[1]
+					if footerID == currentID {
+						record := parseSingleBlock(currentID, blockLines)
+						record.LineStart = blockStartLine
+						record.LineEnd = lineNum
+						record.ByteOffset = blockStartByte
+						record.ByteLength = int((currentByteOffset + lineByteLen) - blockStartByte)
+						record.RawBlock = strings.TrimSpace(rawBlockBuilder.String())
+						records = append(records, record)
 
-				if maxRecords > 0 && len(records) >= maxRecords {
-					break
+						if maxRecords > 0 && len(records) >= maxRecords {
+							break
+						}
+					}
+					inBlock = false
+					currentID = ""
+					blockLines = nil
+					rawBlockBuilder.Reset()
 				}
 			}
-			inBlock = false
-			currentID = ""
-			blockLines = nil
-		}
-	}
 
-	if err := scanner.Err(); err != nil {
-		return records, fmt.Errorf("error escaneando archivo de log: %w", err)
+			currentByteOffset += lineByteLen
+		}
+
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return records, fmt.Errorf("error escaneando archivo de log: %w", err)
+		}
 	}
 
 	return records, nil
@@ -205,6 +295,24 @@ func ParseCT99String(content string, maxRecords int) ([]GELogRecord, error) {
 	return ParseCT99Logs(strings.NewReader(content), maxRecords)
 }
 
+// ParseCT99WithMeta procesa un contenido completo y enriquece cada registro con el nombre de archivo
+// y SHA-256 (US-01), devolviendo además el resumen forense y los conteos de las 4 categorías (US-03).
+func ParseCT99WithMeta(content string, filename string, maxRecords int) ([]GELogRecord, FileTraceMeta, AlarmCategoryCounts, error) {
+	records, err := ParseCT99String(content, maxRecords)
+	if err != nil {
+		return nil, FileTraceMeta{}, AlarmCategoryCounts{}, err
+	}
+
+	fileMeta := BuildFileTraceMeta(content, filename, records)
+	for i := range records {
+		records[i].SourceFilename = filename
+		records[i].FileSHA256 = fileMeta.FileSHA256
+	}
+
+	alarmCounts := ComputeAlarmCategoryCounts(records)
+	return records, fileMeta, alarmCounts, nil
+}
+
 // parseSingleBlock analiza el contenido de un bloque individual delimitado por SR/EN.
 func parseSingleBlock(srID string, lines []string) GELogRecord {
 	formattedSRID := srID
@@ -213,7 +321,8 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 	}
 
 	rec := GELogRecord{
-		SRID: formattedSRID,
+		SRID:           formattedSRID,
+		TimezoneStatus: "unconfirmed",
 	}
 
 	var contentLines []string
@@ -241,22 +350,27 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 		}
 
 		if len(fields0) >= 1 {
-			if ep, err := strconv.ParseInt(fields0[0], 10, 64); err == nil {
+			if ep, err := strconv.ParseInt(strings.TrimSpace(fields0[0]), 10, 64); err == nil {
 				rec.Epoch = ep
+			}
+		}
+		if len(fields0) >= 2 {
+			if seq, err := strconv.Atoi(strings.TrimSpace(fields0[1])); err == nil {
+				rec.EventSeq = seq
 			}
 		}
 
 		for j := len(fields0) - 1; j >= 0; j-- {
 			val := strings.TrimSpace(fields0[j])
 			if rec.SeverityCode == 0 {
-				if sCode, err := strconv.Atoi(val); err == nil && ((sCode >= 1 && sCode <= 4) || sCode == 6) {
+				if sCode, err := strconv.Atoi(val); err == nil && sCode >= 1 && sCode <= 7 {
 					rec.SeverityCode = sCode
 					rec.Severity = MapSeverity(sCode)
 					continue
 				}
 			}
 			if rec.ErmesCode == "" {
-				if len(val) >= 4 {
+				if len(val) >= 4 || val == "0" {
 					rec.ErmesCode = val
 				}
 			}
@@ -285,6 +399,10 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 
 		innerLines = innerLines[3:]
 	}
+
+	var nonScoutImagesTotal int
+	var scoutImagesTotal int
+	var hasNonScoutSeriesImages bool
 
 	for _, rawLine := range innerLines {
 		line := strings.TrimSpace(rawLine)
@@ -315,6 +433,49 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 						rec.Host = s
 					}
 				}
+			}
+			continue
+		}
+
+		// US-01 / US-03: Extraer Exception Class y Severity originales de GE
+		if m := reExceptionClassSev.FindStringSubmatch(line); len(m) > 2 {
+			rec.ExceptionClass = strings.TrimSpace(m[1])
+			rec.OriginalSeverity = strings.TrimSpace(m[2])
+			if rec.OriginalSeverity != "" {
+				rec.Severity = rec.OriginalSeverity
+			}
+			continue
+		}
+
+		// Ignorar línea redundante "File : xxx    Line# : yyy" solo si ya tenemos SourceFile
+		if strings.HasPrefix(line, "File :") && strings.Contains(line, "Line# :") {
+			continue
+		}
+
+		if m := reSystemFunction.FindStringSubmatch(line); len(m) > 1 {
+			fn := strings.TrimSpace(m[1])
+			if fn != "" && !strings.EqualFold(fn, "No System Function Reported") {
+				rec.SystemFunction = fn
+			}
+			continue
+		}
+
+		if m := reScanSeqID.FindStringSubmatch(line); len(m) > 1 {
+			rec.ScanSeqID = strings.TrimSpace(m[1])
+			continue
+		}
+
+		// US-02: Extraer Scan Type y Exam/Series/Scan (ej: "Scan Type : Helical Scan: 34865/1/1")
+		if m := reScanTypeTriple.FindStringSubmatch(line); len(m) > 4 {
+			st := strings.TrimSpace(m[1])
+			rec.ScanType = st
+			rec.ScanMode = inferScanMode(st)
+			exam, series, scan := m[2], m[3], m[4]
+			if exam != "0" || series != "0" || scan != "0" {
+				rec.ExamNumber = exam
+				rec.SeriesNumber = series
+				rec.ScanNumber = scan
+				rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", exam, series, scan)
 			}
 			continue
 		}
@@ -380,7 +541,62 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 			continue
 		}
 
+		// US-02: Extraer datos clínicos sin descartar la línea del mensaje completo
+		if m := reExamSeriesKV.FindStringSubmatch(line); len(m) > 2 {
+			if rec.ExamNumber == "" {
+				rec.ExamNumber = m[1]
+				rec.SeriesNumber = m[2]
+				if len(m) > 3 && m[3] != "" {
+					rec.ScanNumber = m[3]
+					rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", m[1], m[2], m[3])
+				} else {
+					rec.ExamSeriesScan = fmt.Sprintf("%s/%s", m[1], m[2])
+				}
+			}
+		}
+		if m := reNumSlicesKV.FindStringSubmatch(line); len(m) > 1 {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				rec.CompletedImages = &n
+			}
+		}
+		if m := reProspectiveExam.FindStringSubmatch(line); len(m) > 1 {
+			if rec.ExamNumber == "" {
+				rec.ExamNumber = m[1]
+			}
+			if len(m) > 2 && strings.TrimSpace(m[2]) != "" {
+				rec.Protocol = strings.TrimSpace(m[2])
+			}
+		}
+		if m := reSeriesImages.FindStringSubmatch(line); len(m) > 3 {
+			if imgs, err := strconv.Atoi(m[3]); err == nil {
+				isScout := strings.Contains(strings.ToLower(line), "(scout)")
+				if !isScout {
+					nonScoutImagesTotal += imgs
+					hasNonScoutSeriesImages = true
+					if rec.SeriesNumber == "" {
+						rec.SeriesNumber = m[1]
+					}
+					if m[2] != "" && rec.ScanNumber == "" {
+						rec.ScanNumber = m[2]
+					}
+				} else {
+					scoutImagesTotal += imgs
+				}
+			}
+		}
+
 		nonMetaLines = append(nonMetaLines, line)
+	}
+
+	if hasNonScoutSeriesImages {
+		val := nonScoutImagesTotal
+		rec.CompletedImages = &val
+		if rec.ScanMode == "" {
+			rec.ScanMode = "Helical"
+		}
+	} else if scoutImagesTotal > 0 && rec.CompletedImages == nil {
+		val := scoutImagesTotal
+		rec.CompletedImages = &val
 	}
 
 	formatted, iso, raw, epoch := ParseAndFormatTimestamp(rawDateFound, rec.Epoch)
@@ -391,6 +607,9 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 	rec.Epoch = epoch
 
 	rec.Message = strings.Join(nonMetaLines, " ")
+
+	// US-02: Extracción adicional sobre el mensaje consolidado
+	extractClinicalEvidenceFromMessage(&rec)
 
 	// Detección y enriquecimiento para Resonancia Magnética (MRI)
 	isMRI := rec.Host == "lx-mr" || strings.Contains(rec.Message, "Multicoil") || strings.Contains(rec.Message, "Prescan") || strings.Contains(rec.Message, "GradCoil")
@@ -412,7 +631,9 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 			rec.SeverityCode = 2
 			rec.Severity = "Pri/Soft"
 		}
-	} else if strings.Contains(rec.Host, "ct99") || strings.Contains(rec.Message, "Tube") || strings.Contains(rec.Message, "Gantry") {
+	} else if strings.Contains(rec.Host, "ct99") || strings.Contains(strings.ToLower(rec.Host), "table") ||
+		strings.Contains(strings.ToLower(rec.Host), "jedi") || strings.Contains(strings.ToLower(rec.Host), "das") ||
+		strings.Contains(rec.Message, "Tube") || strings.Contains(rec.Message, "Gantry") || rec.ExamSeriesScan != "" {
 		rec.ModalityTag = "CT"
 	}
 
@@ -469,7 +690,104 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 		}
 	}
 
+	// US-03: Clasificación en las 4 categorías de alarma (Crítica, Mayor, Menor, Warning) o Info
+	cat, lbl, isAlarm, reason := ClassifyAlarmCategory(&rec)
+	rec.AlarmCategory = cat
+	rec.AlarmCategoryLbl = lbl
+	rec.IsAlarm = isAlarm
+	rec.AlarmRuleReason = reason
+
 	return rec
+}
+
+// inferScanMode extrae la modalidad de barrido desde ScanType.
+func inferScanMode(scanType string) string {
+	lower := strings.ToLower(scanType)
+	switch {
+	case strings.Contains(lower, "helical"):
+		return "Helical"
+	case strings.Contains(lower, "scout"):
+		return "Scout"
+	case strings.Contains(lower, "axial"):
+		return "Axial"
+	case strings.Contains(lower, "cine"):
+		return "Cine"
+	default:
+		return ""
+	}
+}
+
+// extractClinicalEvidenceFromMessage extrae métricas clínicas/mecánicas del cuerpo del mensaje (US-02).
+func extractClinicalEvidenceFromMessage(rec *GELogRecord) {
+	msg := rec.Message
+	if msg == "" {
+		return
+	}
+
+	// 1. Triple Exam/Series/Scan de respaldo si aparece dentro del mensaje
+	if rec.ExamSeriesScan == "" {
+		if m := reGenericTriple.FindStringSubmatch(msg); len(m) > 3 {
+			if m[1] != "0" || m[2] != "0" || m[3] != "0" {
+				rec.ExamNumber = m[1]
+				rec.SeriesNumber = m[2]
+				rec.ScanNumber = m[3]
+				rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", m[1], m[2], m[3])
+			}
+		}
+	}
+
+	// 2. Canal de embrague o canal genérico (ej. "Cradle clutch line forward 2 is disconnected.")
+	if rec.Channel == "" {
+		if m := reClutchChannel.FindStringSubmatch(msg); len(m) > 1 {
+			rec.Channel = m[1]
+		} else if m := reGenericChannel.FindStringSubmatch(msg); len(m) > 1 {
+			rec.Channel = m[1]
+		}
+	}
+
+	// 3. Evidencia de colimador / Filtro B (motor, encoder, objetivo)
+	if m := reMotorPos.FindStringSubmatch(msg); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil {
+			rec.MotorPosition = &v
+		}
+	}
+	if m := reEncoderPos.FindStringSubmatch(msg); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil {
+			rec.EncoderPosition = &v
+		}
+	}
+	if m := reTargetPos.FindStringSubmatch(msg); len(m) > 1 {
+		if v, err := strconv.Atoi(m[1]); err == nil {
+			rec.TargetPosition = &v
+		}
+	}
+
+	// 4. Evidencia de reserva / asignación de imágenes (bytes, imágenes solicitadas y asignadas)
+	if m := reAllocBytes.FindStringSubmatch(msg); len(m) > 1 {
+		if b, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+			rec.RequestedBytes = &b
+		}
+	}
+	if m := reAllocImages.FindStringSubmatch(msg); len(m) > 2 {
+		if req, err := strconv.Atoi(m[1]); err == nil {
+			rec.RequestedImages = &req
+		}
+		if alloc, err := strconv.Atoi(m[2]); err == nil {
+			rec.AllocatedImages = &alloc
+		}
+	}
+
+	// 5. Imágenes helicoidales / completadas si aparecen en narrativa
+	if rec.CompletedImages == nil {
+		if m := reHelicalImages.FindStringSubmatch(msg); len(m) > 1 {
+			if n, err := strconv.Atoi(m[1]); err == nil {
+				rec.CompletedImages = &n
+			}
+		}
+	}
+	if rec.ScanMode == "" && strings.Contains(strings.ToLower(msg), "helical") {
+		rec.ScanMode = "Helical"
+	}
 }
 
 // ComputeMRILogStats calcula estadísticas consolidadas de eventos MRI sobre los registros parseados.

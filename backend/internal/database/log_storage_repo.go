@@ -172,8 +172,9 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 			severity_code, severity, host, process, source_file, device,
 			serial_number, tube_health_index, tube_heat_load, accumulated_scans,
 			total_slice_count, mas_accumulated, gantry_revolutions, tube_temperature,
-			message
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+			message, source_filename, file_sha256, line_start, line_end, byte_offset,
+			event_seq, exception_class, original_severity, alarm_category, exam_series_scan, channel
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
 		ON CONFLICT (server_id, sr_id, epoch) DO UPDATE SET
 			message = EXCLUDED.message,
 			severity = EXCLUDED.severity,
@@ -181,7 +182,18 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 			ermes_code = EXCLUDED.ermes_code,
 			tube_temperature = EXCLUDED.tube_temperature,
 			mas_accumulated = EXCLUDED.mas_accumulated,
-			gantry_revolutions = EXCLUDED.gantry_revolutions
+			gantry_revolutions = EXCLUDED.gantry_revolutions,
+			source_filename = EXCLUDED.source_filename,
+			file_sha256 = EXCLUDED.file_sha256,
+			line_start = EXCLUDED.line_start,
+			line_end = EXCLUDED.line_end,
+			byte_offset = EXCLUDED.byte_offset,
+			event_seq = EXCLUDED.event_seq,
+			exception_class = EXCLUDED.exception_class,
+			original_severity = EXCLUDED.original_severity,
+			alarm_category = EXCLUDED.alarm_category,
+			exam_series_scan = EXCLUDED.exam_series_scan,
+			channel = EXCLUDED.channel
 	`
 	stmt, err := tx.Prepare(query)
 	if err != nil {
@@ -225,6 +237,17 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 			r.GantryRevolutions,
 			r.TubeTemperature,
 			r.Message,
+			r.SourceFilename,
+			r.FileSHA256,
+			r.LineStart,
+			r.LineEnd,
+			r.ByteOffset,
+			r.EventSeq,
+			r.ExceptionClass,
+			r.OriginalSeverity,
+			r.AlarmCategory,
+			r.ExamSeriesScan,
+			r.Channel,
 		)
 		if err == nil {
 			if aff, _ := res.RowsAffected(); aff > 0 {
