@@ -75,7 +75,9 @@ var (
 		"260100200": "Botón operativo [START SCAN]",
 		"260100201": "Botón operativo [Resume SCAN]",
 		"200281001": "Actualización de estado de sesión (visScript)",
+		"200109109": "Inicio de examen prospectivo",
 		"200109110": "Fin de examen prospectivo",
+		"210000454": "Checkpoint informativo de base de datos",
 		"200600034": "Reconstrucción retrospectiva de examen",
 		"245191":    "Reporte periódico de uso acumulado del tubo (mAs)",
 		"244649":    "Estado informativo Smart ID",
@@ -254,7 +256,9 @@ func ClassifyAlarmCategory(rec *GELogRecord) (category string, label string, isA
 		if strings.Contains(msgLower, "fail") || strings.Contains(msgLower, "error") {
 			return AlarmCategoryMinor, AlarmCategoryLabel(AlarmCategoryMinor), true, "Error de aplicación/host (nivel 4)"
 		}
-		if strings.Contains(sevLower, "fatal") && msgLower != "" && !strings.Contains(msgLower, "status update") &&
+		if strings.Contains(sevLower, "fatal") && msgLower != "" &&
+			!strings.HasPrefix(msgLower, "info:") && !strings.HasPrefix(msgLower, "start:") &&
+			!strings.Contains(msgLower, "status update") &&
 			!strings.Contains(msgLower, "end:") && !strings.Contains(msgLower, "start session") {
 			return AlarmCategoryMinor, AlarmCategoryLabel(AlarmCategoryMinor), true, "Evento de host (nivel 4)"
 		}
