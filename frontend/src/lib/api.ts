@@ -30,6 +30,7 @@ import {
   MRIPrescanTelemetryResponse,
   MRICrashSummaryResponse,
   MRICrashFileInspection,
+  CTDiagnosticReport,
 } from "@/types"
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
@@ -429,5 +430,21 @@ export async function inspectMRICrashFile(
     { cache: "no-store" }
   )
   if (!res.ok) throw new Error(`HTTP ${res.status}: Error inspeccionando archivo de crash ${file}`)
+  return res.json()
+}
+
+// 1.2 Diagnóstico Forense y Correlación de Incidentes CT99 (US-04 .. US-08)
+export async function fetchCTDiagnosticsSummary(params?: {
+  server_id?: number
+  file?: string
+  top_codes?: number
+  pdu_window?: number
+  collimator_window?: number
+  alloc_window?: number
+}): Promise<CTDiagnosticReport> {
+  const res = await fetch(buildUrl("/api/v1/ct/diagnostics/summary", params), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando diagnóstico correlacionado CT99`)
   return res.json()
 }

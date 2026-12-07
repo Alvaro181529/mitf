@@ -574,3 +574,60 @@ func (h *HardwareHandler) SnapshotsHandler(w http.ResponseWriter, r *http.Reques
 		"data":      snapshots,
 	})
 }
+
+// CTDiagnosticsSummaryHandler ejecuta el motor de conteo bruto (US-04) y correlación de los casos 1..4 (US-05..US-08).
+// GET /api/v1/ct/diagnostics/summary?server_id=1&file=gesys_ct99.log
+func (h *HardwareHandler) CTDiagnosticsSummaryHandler(w http.ResponseWriter, r *http.Request) {
+	client, serverCfg, err := h.getClientForRequest(r)
+	if err != nil {
+		sendError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	targetFile := r.URL.Query().Get("file")
+	if targetFile == "" {
+		targetFile = GesysCT99LogFile
+	}
+
+	thresholds := services.DefaultCTDiagnosticThresholds()
+	if v := r.URL.Query().Get("collimator_window"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.CollimatorWindowSeconds = n
+		}
+	}
+	if v := r.URL.Query().Get("alloc_window"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.ImageReservationWindowSeconds = n
+		}
+	}
+	if v := r.URL.Query().Get("pdu_window"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.PDUJediWindowSeconds = n
+		}
+	}
+	if v := r.URL.Query().Get("clutch_min"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.ClutchRecurrenceMinCount = n
+		}
+	}
+	if v := r.URL.Query().Get("top_codes"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			thresholds.TopRawCodesLimit = n
+		}
+	}
+
+	content, err := client.ReadFullLogFile(targetFile)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error leyendo %s para diagnóstico CT: %v", targetFile, err))
+		return
+	}
+
+	report, err := services.AnalyzeCT99Diagnostics(content, targetFile, thresholds)
+	if err != nil {
+		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error ejecutando diagnóstico CT99: %v", err))
+		return
+	}
+
+	report.ServerInfo = buildServerInfo(client, serverCfg)
+	sendJSON(w, http.StatusOK, report)
+}

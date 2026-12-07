@@ -130,6 +130,12 @@ export function TopNavbar() {
         desc: "Monitoreo de Tubo RX, Gantry y Subsistemas TSM",
       }
     }
+    if (pathname?.startsWith("/diagnostics")) {
+      return {
+        title: "Diagnóstico Forense & Correlación CT99",
+        desc: "Conteo bruto exacto (US-04) y correlación de casos Mesa/Embrague, Filtro B, Reserva y PDU/JEDI (US-05..US-08)",
+      }
+    }
     if (pathname?.startsWith("/warmup")) {
       return {
         title: "Calentamiento de Tubo RX",

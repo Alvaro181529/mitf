@@ -17,6 +17,7 @@ import {
   BedDouble,
   Cpu,
   Bug,
+  Stethoscope,
   LucideIcon 
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
@@ -91,6 +92,13 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
         shortLabel: "ATREC",
         icon: ClipboardList,
         description: "Mantenimiento y Calibración QA",
+      },
+      {
+        href: "/diagnostics",
+        label: "Diagnóstico Forense CT",
+        shortLabel: "Diagnóstico CT",
+        icon: Stethoscope,
+        description: "Conteo bruto vs incidentes (US-04..US-08)",
       },
       {
         href: "/logs",

@@ -808,3 +808,208 @@ export interface MRICrashSummaryResponse {
   files: MRICrashFileEntry[]
   recent_vxworks_preview?: MRIVxWorksExceptionDetail
 }
+
+// -------------------------------------------------------------
+// Motor de Diagnóstico y Correlación CT99 (US-04 .. US-08)
+// -------------------------------------------------------------
+export interface CTDiagnosticThresholds {
+  collimator_window_seconds: number
+  image_reservation_window_seconds: number
+  pdu_jedi_window_seconds: number
+  clutch_recurrence_min_count: number
+  top_raw_codes_limit: number
+}
+
+export interface RawCodeCountEntry {
+  ermes_code: string
+  count: number
+  percentage: number
+  alarm_category: AlarmCategory
+  alarm_category_label: string
+  is_alarm: boolean
+  primary_host: string
+  primary_process?: string
+  exception_class?: string
+  original_severity?: string
+  first_timestamp?: string
+  last_timestamp?: string
+  sample_message?: string
+}
+
+export interface RawCountsSummary {
+  total_raw_records: number
+  distinct_codes: number
+  deduplicated: boolean
+  grouped_incidents_count: number
+  methodological_note: string
+  code_counts: RawCodeCountEntry[]
+}
+
+export interface IncidentEventRef {
+  sr_id: string
+  ermes_code: string
+  timestamp: string
+  timestamp_raw?: string
+  epoch: number
+  event_seq: number
+  host: string
+  process?: string
+  alarm_category: AlarmCategory
+  alarm_category_label: string
+  exception_class?: string
+  original_severity?: string
+  severity: string
+  exam_series_scan?: string
+  line_start?: number
+  line_end?: number
+  byte_offset: number
+  byte_length?: number
+  message: string
+  raw_block?: string
+}
+
+export interface CTDiagnosticIncident {
+  id: string
+  case_code: "MESA_EMBRAGUE" | "FILTRO_B_ABORTO" | "RESERVA_IMAGENES" | "PDU_JEDI" | string
+  us_ref: string
+  title: string
+  alarm_category: AlarmCategory
+  alarm_category_label: string
+  detected: boolean
+  episode_count: number
+  related_events_count: number
+  percentage_of_total: number
+  time_window_start?: string
+  time_window_end?: string
+  first_epoch?: number
+  last_epoch?: number
+  exam_series_scan?: string
+  impact: string
+  hypothesis: string
+  confirmation_status: string
+  methodological_notes?: string[]
+  evidence?: Record<string, unknown>
+  manual_reference?: string
+  related_events?: IncidentEventRef[]
+}
+
+export interface ClutchAnalysis {
+  detected: boolean
+  recurrent: boolean
+  code_260134640_count: number
+  code_260134642_count: number
+  total_clutch_warnings: number
+  percentage_of_total: number
+  channels_detected: string[]
+  first_timestamp?: string
+  last_timestamp?: string
+  impact: string
+  hypothesis: string
+  confirmation_status: string
+  methodological_note: string
+  manual_reference: string
+  sample_events: IncidentEventRef[]
+}
+
+export interface FilterBEpisode {
+  episode_id: string
+  timestamp_start: string
+  timestamp_end: string
+  exam_series_scan?: string
+  same_second_tie: boolean
+  ordering_warning?: string
+  motor_position?: number
+  encoder_position?: number
+  target_position?: number
+  encoder_target_delta?: number
+  motor_target_delta?: number
+  has_filter_b_fault: boolean
+  has_ccb_notification: boolean
+  has_scan_abort: boolean
+  codes_present: string[]
+  impact: string
+  hypothesis: string
+  confirmation_status: string
+  manual_reference: string
+  events: IncidentEventRef[]
+}
+
+export interface FilterBAnalysis {
+  detected: boolean
+  total_episodes: number
+  total_linked_events: number
+  episodes: FilterBEpisode[]
+}
+
+export interface ImageReservationEpisode {
+  episode_id: string
+  timestamp_start: string
+  timestamp_end: string
+  exam_series_scan?: string
+  requested_bytes?: number
+  requested_images?: number
+  allocated_images?: number
+  codes_present: string[]
+  sequence_complete: boolean
+  impact: string
+  hypothesis: string
+  confirmation_status: string
+  manual_reference: string
+  events: IncidentEventRef[]
+}
+
+export interface ImageReservationAnalysis {
+  detected: boolean
+  total_episodes: number
+  total_failed_events: number
+  max_requested_bytes: number
+  max_requested_images: number
+  episodes: ImageReservationEpisode[]
+}
+
+export interface PDUJediEpisode {
+  episode_id: string
+  timestamp_start: string
+  timestamp_end: string
+  first_epoch: number
+  last_epoch: number
+  duration_seconds: number
+  codes_present: string[]
+  missing_codes: string[]
+  complete_cascade: boolean
+  has_kss_open: boolean
+  has_dc_bus_error: boolean
+  has_gate_supply_error: boolean
+  has_hemit_error: boolean
+  has_rotor_stop: boolean
+  impact: string
+  hypothesis: string
+  confirmation_status: string
+  manual_reference: string
+  events: IncidentEventRef[]
+}
+
+export interface PDUJediAnalysis {
+  detected: boolean
+  total_episodes: number
+  total_cascade_events: number
+  episodes: PDUJediEpisode[]
+}
+
+export interface CTDiagnosticReport {
+  status: string
+  generated_at: string
+  mitf_version: string
+  thresholds: CTDiagnosticThresholds
+  file_meta: FileTraceMeta
+  alarm_summary: AlarmCategoryCounts
+  raw_counts_summary: RawCountsSummary
+  grouped_incidents: CTDiagnosticIncident[]
+  cases: {
+    mesa_embrague: ClutchAnalysis
+    filtro_b_aborto: FilterBAnalysis
+    reserva_imagenes: ImageReservationAnalysis
+    pdu_jedi: PDUJediAnalysis
+  }
+  server_info?: ServerInfo
+}
