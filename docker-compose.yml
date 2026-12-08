@@ -11,6 +11,10 @@ services:
     container_name: mitfv2-backend
     restart: unless-stopped
     network_mode: "host"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        required: false
     environment:
       - SERVER_PORT=:${BACKEND_PORT:-8015}
       - SSH_HOST=192.168.122.79
@@ -63,6 +67,12 @@ services:
     restart: unless-stopped
     network_mode: "host"
     command: ["postgres", "-p", "${DB_PORT:-5435}"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d mitfv2_db -p ${DB_PORT:-5435}"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
     environment:
       - PGPORT=${DB_PORT:-5435}
       - POSTGRES_USER=postgres
