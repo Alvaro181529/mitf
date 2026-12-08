@@ -1,6 +1,7 @@
 services:
   # =========================================================================
-  # Backend: API Go MITFV2 (SSH Linux Log Reader & Parser GE CT99)
+  # Backend: API Go MITFV2 (SSH Linux Log Reader & Parser GE CT99 / MRI)
+  # Puerto por defecto: 8015 (sobrescribible con BACKEND_PORT)
   # =========================================================================
   backend:
     build:
@@ -11,14 +12,14 @@ services:
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - SERVER_PORT=:8080
+      - SERVER_PORT=:${BACKEND_PORT:-8015}
       - SSH_HOST=192.168.122.79
       - SSH_PORT=22
       - SSH_USER=server
       - SSH_PASSWORD=server
       - REMOTE_LOG_PATH=/home/server/log
       - DB_HOST=localhost
-      - DB_PORT=5432
+      - DB_PORT=${DB_PORT:-5435}
       - DB_USER=postgres
       - DB_PASSWORD=postgres
       - DB_NAME=mitfv2_db
@@ -29,27 +30,30 @@ services:
 
   # =========================================================================
   # Frontend: Panel Web Next.js 16 + Tailwind CSS (App Router & Telemetría)
+  # Puerto por defecto: 3015 (sobrescribible con FRONTEND_PORT)
   # =========================================================================
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        - NEXT_PUBLIC_API_URL=http://localhost:8080
+        - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8015}
     image: mitfv2-frontend:latest
     container_name: mitfv2-frontend
     restart: unless-stopped
     network_mode: "host"
     environment:
-      - PORT=3000
+      - PORT=${FRONTEND_PORT:-3015}
       - HOSTNAME=0.0.0.0
-      - NEXT_PUBLIC_API_URL=http://localhost:8080
+      - NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL:-http://localhost:8015}
     depends_on:
       - backend
 
   # =========================================================================
   # Base de Datos Opcional: PostgreSQL (Activar solo si el host no tiene Postgres)
+  # Puerto por defecto: 5435 (sobrescribible con DB_PORT)
   # Para iniciar con este servicio: docker compose --profile with-db up -d
+  # Nota: Con network_mode: "host", PostgreSQL cambia de puerto mediante `-p`
   # =========================================================================
   postgres:
     image: postgres:15-alpine
@@ -57,10 +61,10 @@ services:
     profiles:
       - with-db
     restart: unless-stopped
-    ports:
-      - 5432:5432
     network_mode: "host"
+    command: ["postgres", "-p", "${DB_PORT:-5435}"]
     environment:
+      - PGPORT=${DB_PORT:-5435}
       - POSTGRES_USER=postgres
       - POSTGRES_PASSWORD=postgres
       - POSTGRES_DB=mitfv2_db
