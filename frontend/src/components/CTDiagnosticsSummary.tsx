@@ -35,6 +35,11 @@ import {
   Code2,
   BookOpen,
   CheckCircle2,
+  Hand,
+  ShieldCheck,
+  SlidersHorizontal,
+  FileCheck2,
+  Scale,
 } from "lucide-react"
 
 interface CTDiagnosticsSummaryProps {
@@ -94,6 +99,9 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
   const [copiedHash, setCopiedHash] = useState(false)
   const [codeSearch, setCodeSearch] = useState("")
   const [showAllImgEpisodes, setShowAllImgEpisodes] = useState(false)
+  const [showAllStops, setShowAllStops] = useState(false)
+  const [showAllStudies, setShowAllStudies] = useState(false)
+  const [studySearch, setStudySearch] = useState("")
 
   // Modal Inspector de Evidencia / Eventos Vinculados
   const [inspectTitle, setInspectTitle] = useState<string>("")
@@ -147,12 +155,25 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
     )
   }, [report, codeSearch])
 
+  const filteredCompletedStudies = useMemo(() => {
+    const list = report?.cases?.control_falsos_positivos?.completed_studies || []
+    const q = studySearch.trim().toLowerCase()
+    if (!q) return list
+    return list.filter(
+      (st) =>
+        st.exam_number.toLowerCase().includes(q) ||
+        (st.protocol || "").toLowerCase().includes(q) ||
+        (st.scan_mode || "").toLowerCase().includes(q) ||
+        (st.timestamp || "").toLowerCase().includes(q)
+    )
+  }, [report, studySearch])
+
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center p-16 text-slate-400 gap-3">
         <RefreshCw className="h-7 w-7 animate-spin text-cyan-400" />
         <p className="text-sm font-mono">
-          Ejecutando conteo bruto (US-04) y correlacionando casos CT99 (US-05..US-08)...
+          Ejecutando conteo bruto (US-04), correlacionando 5 casos CT99 (US-05..US-09) y cargando referencias GE (US-10)...
         </p>
       </div>
     )
@@ -169,11 +190,21 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
     )
   }
 
-  const { file_meta, alarm_summary, raw_counts_summary, cases, thresholds } = report
+  const { file_meta, alarm_summary, raw_counts_summary, cases, thresholds, knowledge_base } = report
   const clutch = cases.mesa_embrague
   const filterB = cases.filtro_b_aborto
   const imgAlloc = cases.reserva_imagenes
   const pduJedi = cases.pdu_jedi
+  const falsePos = cases.control_falsos_positivos
+
+  const totalDist = Math.max(alarm_summary.total_records || 1, 1)
+  const distSegments = [
+    { key: "CRITICAL", label: "Críticas", count: alarm_summary.critical, color: "bg-rose-500", text: "text-rose-300" },
+    { key: "MAJOR", label: "Mayores", count: alarm_summary.major, color: "bg-orange-500", text: "text-orange-300" },
+    { key: "MINOR", label: "Menores", count: alarm_summary.minor, color: "bg-amber-400", text: "text-amber-300" },
+    { key: "WARNING", label: "Warnings", count: alarm_summary.warning, color: "bg-yellow-400", text: "text-yellow-300" },
+    { key: "INFO", label: "Info", count: alarm_summary.info, color: "bg-slate-500", text: "text-slate-300" },
+  ]
 
   const formatBytes = (bytes?: number) => {
     if (bytes === undefined || bytes === null) return "N/A"
@@ -189,10 +220,10 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
           <div>
             <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
               <Stethoscope className="w-5 h-5 text-cyan-400" />
-              Diagnóstico Forense &amp; Correlación de Casos GE CT99 (US-04 a US-08)
+              Diagnóstico Forense &amp; Correlación de Casos GE CT99 (US-04 a US-10)
             </h2>
             <p className="text-sm text-slate-400 mt-1">
-              Conteo bruto exacto sin deduplicación separado de incidentes agrupados · Evidencia numérica y trazabilidad íntegra al log fuente
+              Conteo bruto sin deduplicación · 5 casos correlacionados con control de falsos positivos · Referencias GE 5866660-8EN Rev. 30
             </p>
           </div>
           <Button variant="outline" size="sm" onClick={loadReport} disabled={loading} className="gap-1.5 self-start lg:self-auto">
@@ -264,7 +295,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
             {raw_counts_summary.grouped_incidents_count}
           </div>
           <div className="text-[11px] font-mono text-slate-400 mt-1">
-            Casos correlacionados (US-05..US-08)
+            Incidentes de fallo/aviso (excluye OPERATOR_STOP)
           </div>
         </Card>
 
@@ -300,6 +331,45 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
           </div>
         </Card>
       </div>
+
+      {/* Distribución proporcional de las 4 categorías + Info */}
+      <Card className="p-4 bg-slate-900/75 border-slate-800 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-semibold text-slate-200">
+            Distribución Exacta por Categoría de Alarma (US-03 / US-04)
+          </span>
+          <span className="font-mono text-[11px] text-slate-400">
+            Total bruto: {alarm_summary.total_records.toLocaleString()} registros ({alarm_summary.total_alarms.toLocaleString()} alarmas + {alarm_summary.info.toLocaleString()} info)
+          </span>
+        </div>
+        <div className="w-full h-3 rounded-full overflow-hidden bg-slate-950 border border-slate-800 flex">
+          {distSegments.map((seg) => {
+            const pct = (seg.count / totalDist) * 100
+            if (seg.count === 0) return null
+            return (
+              <div
+                key={seg.key}
+                style={{ width: `${Math.max(pct, 0.6)}%` }}
+                className={`${seg.color} h-full transition-all`}
+                title={`${seg.label}: ${seg.count.toLocaleString()} (${pct.toFixed(2)}%)`}
+              />
+            )
+          })}
+        </div>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] font-mono">
+          {distSegments.map((seg) => {
+            const pct = (seg.count / totalDist) * 100
+            return (
+              <span key={seg.key} className="inline-flex items-center gap-1.5 text-slate-400">
+                <span className={`w-2.5 h-2.5 rounded-sm ${seg.color}`} />
+                <span className={seg.text}>{seg.label}:</span>
+                <strong className="text-slate-100">{seg.count.toLocaleString()}</strong>
+                <span className="text-slate-500">({pct.toFixed(1)}%)</span>
+              </span>
+            )
+          })}
+        </div>
+      </Card>
 
       {/* Nota Metodológica US-04 */}
       <div className="px-4 py-2.5 rounded-lg bg-slate-900/70 border border-cyan-900/60 text-xs text-slate-300 flex items-start gap-2.5">
@@ -693,6 +763,244 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
       </div>
 
       {/* ================================================================ */}
+      {/* US-09 • CASO 5: CONTROL DE FALSOS POSITIVOS                     */}
+      {/* ================================================================ */}
+      {falsePos && (
+        <Card className="p-5 bg-slate-900/85 border-emerald-900/60 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700/60 font-mono text-[10px] font-bold">
+                  US-09 • CASO 5
+                </span>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-teal-950/80 text-teal-200 border border-teal-600/50 font-mono text-[10px] font-semibold">
+                  <ShieldCheck className="w-3 h-3 text-teal-400" /> Control de Falsos Positivos
+                </span>
+                {falsePos.both_facts_preserved && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/90 text-emerald-200 border border-emerald-500/60 font-mono text-[10px] font-bold">
+                    <Scale className="w-3 h-3 text-emerald-400" /> Ambos hechos conservados
+                  </span>
+                )}
+              </div>
+              <h3 className="text-base font-bold text-slate-100 mt-2 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                Separación de STOP del Operador &amp; Continuidad Clínica ante Avisos de Embrague
+              </h3>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">{falsePos.summary}</p>
+            </div>
+            <span className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-800 font-mono text-[11px] text-emerald-300 self-start shrink-0">
+              {falsePos.manual_ref_id || "REF-GE-FALSE-POS"}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            {/* Panel 5A: Paros manuales del operador (OPERATOR_STOP) */}
+            <div className="p-4 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <Hand className="w-4 h-4 text-amber-400" />
+                  Paros Manuales del Operador (OPERATOR_STOP)
+                </h4>
+                <span className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-200 border border-amber-600/40 font-mono text-[10px]">
+                  NO fallo de hardware
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Episodios STOP</span>
+                  <span className="text-base font-bold text-amber-300">
+                    {falsePos.operator_stop_episodes_count}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Pares 260114056+245279</span>
+                  <span className="text-base font-bold text-cyan-300">
+                    {falsePos.correlated_operator_stops_count}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Pulsador / Aborto</span>
+                  <span className="text-sm font-bold text-slate-200">
+                    {falsePos.code_260114056_count} / {falsePos.code_245279_count}
+                  </span>
+                </div>
+              </div>
+
+              {falsePos.operator_stops.length > 0 ? (
+                <>
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
+                    {(showAllStops ? falsePos.operator_stops : falsePos.operator_stops.slice(0, 6)).map((ep) => (
+                      <div
+                        key={ep.episode_id}
+                        className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                      >
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-amber-300 font-bold">{ep.episode_id}</span>
+                            <span className="text-slate-300">{ep.timestamp_start}</span>
+                            {ep.exam_series_scan && (
+                              <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40 text-[10px]">
+                                Scan {ep.exam_series_scan}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {ep.codes_present.join(" + ")} •{" "}
+                            <span className={ep.correlated_pair ? "text-emerald-300" : "text-slate-400"}>
+                              {ep.correlated_pair ? "Par GSCB + Aborto correlacionado" : "Evento individual"}
+                            </span>
+                          </div>
+                        </div>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openInspector(`${ep.episode_id} — STOP Manual del Operador`, ep.events)}
+                          className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300"
+                        >
+                          <Eye className="w-3.5 h-3.5 mr-1" /> {ep.events.length} ev
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                  {falsePos.operator_stops.length > 6 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllStops((v) => !v)}
+                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline"
+                    >
+                      {showAllStops
+                        ? "Mostrar menos episodios STOP"
+                        : `Ver los ${falsePos.operator_stops.length} episodios OPERATOR_STOP`}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="p-3 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
+                  Sin episodios de STOP manual del operador (260114056 / 245279) en este log.
+                </div>
+              )}
+            </div>
+
+            {/* Panel 5B: Estudios completados exitosamente pese a avisos de embrague */}
+            <div className="p-4 rounded-xl bg-slate-950/75 border border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <FileCheck2 className="w-4 h-4 text-emerald-400" />
+                  Estudios Completados con Éxito (200109110)
+                </h4>
+                <span className="font-mono text-[10px] text-slate-400">
+                  Ventana embrague: -{thresholds.clutch_study_window_seconds}s
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 font-mono text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Estudios OK</span>
+                  <span className="text-base font-bold text-emerald-300">
+                    {falsePos.completed_studies_count.toLocaleString()}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Imágenes Totales</span>
+                  <span className="text-base font-bold text-cyan-300">
+                    {falsePos.completed_images_total.toLocaleString()}
+                  </span>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-800">
+                  <span className="text-[10px] text-slate-500 block">Con Embrague Previo</span>
+                  <span className="text-base font-bold text-yellow-300">
+                    {falsePos.completed_studies_with_nearby_clutch_count.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+
+              {falsePos.completed_studies.length > 0 ? (
+                <>
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                    <Input
+                      type="text"
+                      placeholder="Buscar por examen (ej. 34965), protocolo o fecha..."
+                      value={studySearch}
+                      onChange={(e) => setStudySearch(e.target.value)}
+                      className="pl-8 bg-slate-900 h-8 text-xs"
+                    />
+                  </div>
+                  <div className="overflow-x-auto max-h-56 overflow-y-auto rounded-lg border border-slate-800">
+                    <table className="w-full text-left text-[11px] font-mono text-slate-300">
+                      <thead className="sticky top-0 bg-slate-900 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                        <tr>
+                          <th className="px-2.5 py-2">Examen</th>
+                          <th className="px-2.5 py-2">Cierre</th>
+                          <th className="px-2.5 py-2 text-right">Imágenes</th>
+                          <th className="px-2.5 py-2 text-right">Avisos Embrague</th>
+                          <th className="px-2.5 py-2 text-right">Evidencia</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/70">
+                        {(showAllStudies ? filteredCompletedStudies : filteredCompletedStudies.slice(0, 8)).map((st, idx) => (
+                          <tr key={`${st.exam_number}-${st.epoch}-${idx}`} className="hover:bg-slate-900/70">
+                            <td className="px-2.5 py-1.5 font-bold text-emerald-300 whitespace-nowrap">
+                              #{st.exam_number}
+                              {st.protocol ? <span className="text-slate-500 font-normal ml-1">P{st.protocol}</span> : null}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-slate-400 whitespace-nowrap">{st.timestamp}</td>
+                            <td className="px-2.5 py-1.5 text-right text-cyan-300 font-bold whitespace-nowrap">
+                              {st.completed_images} {st.scan_mode ? `(${st.scan_mode})` : ""}
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right whitespace-nowrap">
+                              <span className={st.clutch_warnings_in_window > 0 ? "text-yellow-300 font-bold" : "text-slate-500"}>
+                                {st.clutch_warnings_in_window}
+                              </span>
+                            </td>
+                            <td className="px-2.5 py-1.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => openInspector(`Examen #${st.exam_number} — Estudio Completado (200109110)`, [st.event])}
+                                className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300"
+                                title="Ver bloque original SR..EN"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  {filteredCompletedStudies.length > 8 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllStudies((v) => !v)}
+                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline"
+                    >
+                      {showAllStudies
+                        ? "Mostrar menos estudios"
+                        : `Ver todos los ${filteredCompletedStudies.length} estudios completados`}
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div className="p-3 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
+                  No se detectaron registros de cierre de estudio prospectivo con imágenes (&gt;0) en este archivo.
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="p-2.5 rounded-lg bg-emerald-950/25 border border-emerald-800/40 text-[11px] text-emerald-200/90">
+            <strong>Criterio Anti-Falso Positivo (US-09):</strong> {falsePos.methodological_note}
+          </div>
+
+          <div className="text-[11px] font-mono text-slate-500 flex items-center gap-1.5">
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            {falsePos.manual_reference}
+          </div>
+        </Card>
+      )}
+
+      {/* ================================================================ */}
       {/* TABLA US-04: CONTEO BRUTO EXACTO POR CÓDIGO ERMES               */}
       {/* ================================================================ */}
       <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
@@ -757,6 +1065,129 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
           </table>
         </div>
       </Card>
+
+      {/* ================================================================ */}
+      {/* US-10 • BASE DE REFERENCIAS TÉCNICAS GE Y UMBRALES VERSIONADOS  */}
+      {/* ================================================================ */}
+      {knowledge_base && (
+        <Card className="p-5 bg-slate-900/80 border-blue-900/60 space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-4">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-700/60 font-mono text-[10px] font-bold">
+                  US-10 • CATÁLOGO VERSIONADO
+                </span>
+                <span className="px-2 py-0.5 rounded bg-slate-950 text-cyan-300 border border-slate-700 font-mono text-[10px]">
+                  MITF v{knowledge_base.mitf_version} • Ruleset v{knowledge_base.ruleset_version}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/50 font-mono text-[10px]">
+                  {knowledge_base.primary_manual}
+                </span>
+              </div>
+              <h3 className="text-base font-bold text-slate-100 mt-2 flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-blue-400" />
+                Base de Referencias Técnicas GE &amp; Parámetros de Correlación Auditables
+              </h3>
+              <p className="text-xs text-slate-400 mt-1">
+                {knowledge_base.equipment_reference} · {knowledge_base.timezone_policy}
+              </p>
+            </div>
+            <span className="font-mono text-xs text-slate-400 shrink-0">
+              {knowledge_base.manual_references.length} referencias • {knowledge_base.threshold_descriptors.length} umbrales activos
+            </span>
+          </div>
+
+          {/* Parámetros y Ventanas Versionadas */}
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
+              Parámetros y Ventanas Temporales Registradas en esta Ejecución
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {knowledge_base.threshold_descriptors.map((td) => (
+                <div
+                  key={td.key}
+                  className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-200">{td.label}</span>
+                    <span className="px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-700/50 font-mono text-xs font-bold shrink-0">
+                      {td.value} {td.unit}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 leading-snug">{td.purpose}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Catálogo Oficial de Referencias Técnicas GE */}
+          <div className="space-y-2.5">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+              <BookOpen className="w-3.5 h-3.5 text-blue-400" />
+              Referencias Oficiales del Manual {knowledge_base.primary_manual}
+            </h4>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {knowledge_base.manual_references.map((ref) => (
+                <div
+                  key={ref.id}
+                  className="p-3.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800/60 font-mono text-[10px] font-bold">
+                        {ref.id}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 font-mono text-[10px]">
+                        {ref.us_ref}
+                      </span>
+                      <AlarmBadge category={ref.default_alarm_category} />
+                    </div>
+                    {ref.confirmation_required && (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/40 font-mono text-[10px]">
+                        Requiere confirmación física
+                      </span>
+                    )}
+                  </div>
+                  <div>
+                    <div className="text-xs font-bold text-slate-100">{ref.title}</div>
+                    <div className="text-[11px] font-mono text-blue-300/90 mt-0.5">
+                      {ref.manual_document} — {ref.section}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                    <span className="text-slate-500">Códigos:</span>
+                    {ref.ermes_codes.map((c) => (
+                      <span
+                        key={c}
+                        className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-800"
+                      >
+                        {c}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-slate-300 leading-relaxed">
+                    <strong className="text-slate-200">Impacto:</strong> {ref.impact_summary}
+                  </p>
+                  <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <strong className="text-cyan-300">Guía de verificación:</strong> {ref.verification_guidance}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {/* Reglas Metodológicas */}
+          <div className="p-3.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5">
+            <div className="text-xs font-bold text-slate-200">Reglas Metodológicas Vigentes (v{knowledge_base.ruleset_version})</div>
+            <ul className="list-disc pl-4 space-y-1 text-[11px] text-slate-400">
+              {knowledge_base.methodology_rules.map((rule, idx) => (
+                <li key={idx}>{rule}</li>
+              ))}
+            </ul>
+          </div>
+        </Card>
+      )}
 
       {/* Modal Inspector de Eventos Vinculados (Trazabilidad Forense) */}
       <Dialog

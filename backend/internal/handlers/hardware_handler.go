@@ -610,6 +610,16 @@ func (h *HardwareHandler) CTDiagnosticsSummaryHandler(w http.ResponseWriter, r *
 			thresholds.ClutchRecurrenceMinCount = n
 		}
 	}
+	if v := r.URL.Query().Get("stop_window"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.OperatorStopWindowSeconds = n
+		}
+	}
+	if v := r.URL.Query().Get("clutch_study_window"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			thresholds.ClutchStudyWindowSeconds = n
+		}
+	}
 	if v := r.URL.Query().Get("top_codes"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			thresholds.TopRawCodesLimit = n
@@ -630,4 +640,16 @@ func (h *HardwareHandler) CTDiagnosticsSummaryHandler(w http.ResponseWriter, r *
 
 	report.ServerInfo = buildServerInfo(client, serverCfg)
 	sendJSON(w, http.StatusOK, report)
+}
+
+// CTManualReferencesHandler expone la base versionada de referencias técnicas GE y umbrales del motor CT (US-10).
+// GET /api/v1/ct/diagnostics/references
+func (h *HardwareHandler) CTManualReferencesHandler(w http.ResponseWriter, r *http.Request) {
+	thresholds := services.DefaultCTDiagnosticThresholds()
+	kb := services.BuildCTKnowledgeBaseMeta(thresholds)
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"status":         "success",
+		"generated_at":   time.Now().UTC().Format(time.RFC3339),
+		"knowledge_base": kb,
+	})
 }

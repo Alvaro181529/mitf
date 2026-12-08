@@ -7,7 +7,7 @@ import (
 )
 
 // MITFVersion identifica la versión del motor de parseo y reglas de clasificación.
-const MITFVersion = "2.1.0"
+const MITFVersion = RulesetVersion
 
 // Categorías normalizadas de alarma (US-03): 4 niveles de alarma + INFO operativo.
 const (

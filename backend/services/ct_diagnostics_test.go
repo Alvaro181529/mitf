@@ -365,7 +365,21 @@ func TestUS04_US08_RealLocalCT99Log(t *testing.T) {
 			report.Cases.PDUJedi.Episodes[0].CodesPresent, report.Cases.PDUJedi.Episodes[0].MissingCodes)
 	}
 
-	t.Logf("Log real US-04..US-08 validado | Raw=%d (%d códigos) | Embrague: 260134640=%d + 260134642=%d = %d (%.2f%%) ch=%v | ReservaImg: %d episodios (%d eventos) | PDU/JEDI: %d episodio (%d eventos, 5/5=%v)",
+	// US-09: Control de Falsos Positivos en log real (STOP operador + estudios completados con embrague)
+	fp := report.Cases.ControlFalsosPositivos
+	if !fp.Detected || fp.CompletedStudiesCount == 0 || !fp.BothFactsPreserved {
+		t.Errorf("US-09 esperaba detección con estudios completados y BothFactsPreserved=true en log real, obtenido=%+v", fp)
+	}
+	if fp.OperatorStopEpisodesCount == 0 {
+		t.Errorf("US-09 esperaba episodios OPERATOR_STOP en log real")
+	}
+	// US-10: Base de Referencias GE y umbrales versionados
+	if report.KnowledgeBase.RulesetVersion != "2.2.0" || len(report.KnowledgeBase.ManualReferences) != 5 {
+		t.Errorf("US-10 metadatos de conocimiento inválidos: version=%q refs=%d",
+			report.KnowledgeBase.RulesetVersion, len(report.KnowledgeBase.ManualReferences))
+	}
+
+	t.Logf("Log real US-04..US-10 validado | Raw=%d (%d códigos) | Embrague: 260134640=%d + 260134642=%d = %d (%.2f%%) ch=%v | ReservaImg: %d ep (%d ev) | PDU/JEDI: %d ep (%d ev, 5/5=%v) | US-09 STOP: %d ep (%d pares) | Estudios OK: %d (%d img, %d con embrague en ventana, ambosHechos=%v) | US-10 Refs=%d v%s",
 		report.RawCountsSummary.TotalRawRecords,
 		report.RawCountsSummary.DistinctCodes,
 		report.Cases.MesaEmbrague.Code260134640Count,
@@ -378,5 +392,179 @@ func TestUS04_US08_RealLocalCT99Log(t *testing.T) {
 		report.Cases.PDUJedi.TotalEpisodes,
 		report.Cases.PDUJedi.TotalCascadeEvents,
 		report.Cases.PDUJedi.Episodes[0].CompleteCascade,
+		fp.OperatorStopEpisodesCount,
+		fp.CorrelatedOperatorStopsCount,
+		fp.CompletedStudiesCount,
+		fp.CompletedImagesTotal,
+		fp.CompletedStudiesWithNearbyClutchCount,
+		fp.BothFactsPreserved,
+		len(report.KnowledgeBase.ManualReferences),
+		report.KnowledgeBase.RulesetVersion,
 	)
+}
+
+const sampleUS09US10Log = `
+SR 501
+1796314700	0	1	Thu Dec  3 16:18:20 2026	260134640	2
+	tgp	tgp_subsys
+scCradle.c		110
+
+Thu Dec  3 16:18:20 2026
+Host : Table Gantry Processor    Ermes # : 260134640
+Exception Class : Secondary    Severity : Pri/Soft
+Function : TABLE : Cradle Clutch
+Scan Type : Helical Scan: 34965/1/1
+
+Cradle clutch line forward 2 is disconnected.
+
+EN 501
+
+SR 502
+1796314710	0	1	Thu Dec  3 16:18:30 2026	260134642	2
+	tgp	tgp_subsys
+scCradle.c		112
+
+Thu Dec  3 16:18:30 2026
+Host : Table Gantry Processor    Ermes # : 260134642
+Exception Class : Secondary    Severity : Pri/Soft
+Function : TABLE : Cradle Clutch
+Scan Type : Helical Scan: 34965/1/1
+
+Cradle clutch line reverse 2 is disconnected.
+
+EN 502
+
+SR 503
+1796314767	0	1	Thu Dec  3 16:19:27 2026	260114056	2
+	tgp	tgp_subsys
+scGscb.c		88
+
+Thu Dec  3 16:19:27 2026
+Host : Table Gantry Processor    Ermes # : 260114056
+Exception Class : Secondary    Severity : Pri/Soft
+Function : CONSOLE : Push Button
+Scan Type : Scout Scan: 34965/1/2
+
+[STOP SCAN] pushbutton on Console Push Button (GSCB) was pressed.
+
+EN 503
+
+SR 504
+1796314767	1	1	Thu Dec  3 16:19:27 2026	245279	4
+	ct99	scanmgr
+scan_ctrl.c		320
+
+Scan Type: Scout Scan: 34965/1/2
+Operator Aborted Scanning (via Gantry or Hard Key)
+
+EN 504
+
+SR 505
+1796314900	0	1	Thu Dec  3 16:21:40 2026	200109110	4
+	ct99	scanRx
+UIRxToScanner.cxx		1910
+
+End: Prospective Exam: 34965 : Protocol: 7.6
+Series: 1 : Scans: 1 : Images: 2 (Scout) : PMRSeries(0)
+Series: 2 : Scans: 1 : Images: 98 : PMRSeries(2)
+
+EN 505
+
+SR 506
+1796315100	0	1	Thu Dec  3 16:25:00 2026	200109110	4
+	ct99	scanRx
+UIRxToScanner.cxx		1910
+
+End: Prospective Exam: 34966 : Protocol: 5.1
+Series: 1 : Scans: 1 : Images: 1 (Scout) : PMRSeries(0)
+Series: 2 : Scans: 1 : Images: 32 : PMRSeries(1)
+
+EN 506
+
+SR 507
+1796315200	0	1	Thu Dec  3 16:26:40 2026	200109110	4
+	ct99	scanRx
+UIRxToScanner.cxx		1910
+
+End: Prospective Exam: 34967 : Protocol: 
+Series: 0 : Scans: 0 : Images: 0 : PMRSeries(0)
+
+EN 507
+`
+
+func TestUS09_US10_FalsePositivesAndKnowledgeBase(t *testing.T) {
+	thresholds := DefaultCTDiagnosticThresholds()
+	thresholds.ClutchRecurrenceMinCount = 2
+
+	report, err := AnalyzeCT99Diagnostics(sampleUS09US10Log, "gesys_ct99.log", thresholds)
+	if err != nil {
+		t.Fatalf("AnalyzeCT99Diagnostics retornó error: %v", err)
+	}
+
+	// ---- US-09: Control de Falsos Positivos ----
+	fp := report.Cases.ControlFalsosPositivos
+	if !fp.Detected {
+		t.Fatalf("US-09 esperaba Detected=true")
+	}
+	if fp.OperatorStopEpisodesCount != 1 || fp.CorrelatedOperatorStopsCount != 1 {
+		t.Fatalf("US-09 esperaba 1 episodio OPERATOR_STOP correlacionado, obtenido=%d/%d",
+			fp.OperatorStopEpisodesCount, fp.CorrelatedOperatorStopsCount)
+	}
+	if fp.Code260114056Count != 1 || fp.Code245279Count != 1 {
+		t.Errorf("US-09 conteos STOP inesperados: 260114056=%d 245279=%d",
+			fp.Code260114056Count, fp.Code245279Count)
+	}
+	op := fp.OperatorStops[0]
+	if op.Classification != "OPERATOR_STOP" || !op.CorrelatedPair || op.ExamSeriesScan != "34965/1/2" {
+		t.Errorf("US-09 episodio OPERATOR_STOP inesperado: %+v", op)
+	}
+	// Verificar que STOP del operador NUNCA se clasifica como crítico ni como fallo de Filtro B
+	if report.AlarmSummary.Critical != 0 {
+		t.Errorf("US-09 STOP manual del operador no debe generar alarmas CRITICAL, obtenido=%d", report.AlarmSummary.Critical)
+	}
+	if report.Cases.FiltroBAborto.Detected {
+		t.Errorf("US-09 STOP manual del operador no debe activar Filtro B")
+	}
+
+	// Estudios completados exitosamente pese a avisos de embrague (excluye 34967 con 0 imágenes)
+	if fp.CompletedStudiesCount != 2 {
+		t.Fatalf("US-09 esperaba 2 estudios completados (34965 y 34966), obtenido=%d", fp.CompletedStudiesCount)
+	}
+	if fp.CompletedImagesTotal != 130 {
+		t.Errorf("US-09 esperaba 130 imágenes completadas (98+32), obtenido=%d", fp.CompletedImagesTotal)
+	}
+	if fp.CompletedStudiesWithNearbyClutchCount != 2 {
+		t.Errorf("US-09 esperaba 2 estudios con avisos de embrague en ventana previa, obtenido=%d",
+			fp.CompletedStudiesWithNearbyClutchCount)
+	}
+	if !fp.BothFactsPreserved {
+		t.Errorf("US-09 esperaba BothFactsPreserved=true cuando coexisten avisos de embrague y estudios completados")
+	}
+	if fp.CompletedStudies[0].ExamNumber != "34965" || fp.CompletedStudies[0].CompletedImages != 98 {
+		t.Errorf("US-09 primer estudio inesperado: %+v", fp.CompletedStudies[0])
+	}
+	if fp.CompletedStudies[1].ExamNumber != "34966" || fp.CompletedStudies[1].CompletedImages != 32 {
+		t.Errorf("US-09 segundo estudio inesperado: %+v", fp.CompletedStudies[1])
+	}
+
+	// ---- US-10: Base de Referencias Técnicas GE y Umbrales Versionados ----
+	kb := report.KnowledgeBase
+	if report.MITFVersion != "2.2.0" || kb.RulesetVersion != "2.2.0" {
+		t.Errorf("US-10 versión esperada=2.2.0, report=%q ruleset=%q", report.MITFVersion, kb.RulesetVersion)
+	}
+	if kb.PrimaryManual != "GE 5866660-8EN, Rev. 30" {
+		t.Errorf("US-10 manual esperado='GE 5866660-8EN, Rev. 30', obtenido=%q", kb.PrimaryManual)
+	}
+	if len(kb.ManualReferences) != 5 {
+		t.Errorf("US-10 esperaba 5 referencias GE en catálogo, obtenido=%d", len(kb.ManualReferences))
+	}
+	if len(kb.ThresholdDescriptors) != 6 {
+		t.Errorf("US-10 esperaba 6 descriptores de umbrales, obtenido=%d", len(kb.ThresholdDescriptors))
+	}
+	if len(kb.MethodologyRules) < 5 {
+		t.Errorf("US-10 esperaba al menos 5 reglas metodológicas, obtenido=%d", len(kb.MethodologyRules))
+	}
+	if fp.ManualRefID != "REF-GE-FALSE-POS" {
+		t.Errorf("US-10 ManualRefID de US-09 esperado='REF-GE-FALSE-POS', obtenido=%q", fp.ManualRefID)
+	}
 }

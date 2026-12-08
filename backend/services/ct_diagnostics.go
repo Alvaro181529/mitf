@@ -16,6 +16,8 @@ type CTDiagnosticThresholds struct {
 	ImageReservationWindowSeconds int `json:"image_reservation_window_seconds"`
 	PDUJediWindowSeconds          int `json:"pdu_jedi_window_seconds"`
 	ClutchRecurrenceMinCount      int `json:"clutch_recurrence_min_count"`
+	OperatorStopWindowSeconds     int `json:"operator_stop_window_seconds"`
+	ClutchStudyWindowSeconds      int `json:"clutch_study_window_seconds"`
 	TopRawCodesLimit              int `json:"top_raw_codes_limit"`
 }
 
@@ -26,6 +28,8 @@ func DefaultCTDiagnosticThresholds() CTDiagnosticThresholds {
 		ImageReservationWindowSeconds: 5,
 		PDUJediWindowSeconds:          15,
 		ClutchRecurrenceMinCount:      10,
+		OperatorStopWindowSeconds:     5,
+		ClutchStudyWindowSeconds:      1800,
 		TopRawCodesLimit:              50,
 	}
 }
@@ -103,6 +107,7 @@ type CTDiagnosticIncident struct {
 	ConfirmationStatus  string                 `json:"confirmation_status"`
 	MethodologicalNotes []string               `json:"methodological_notes,omitempty"`
 	Evidence            map[string]interface{} `json:"evidence,omitempty"`
+	ManualRefID         string                 `json:"manual_ref_id,omitempty"`
 	ManualReference     string                 `json:"manual_reference,omitempty"`
 	RelatedEvents       []IncidentEventRef     `json:"related_events,omitempty"`
 }
@@ -217,15 +222,16 @@ type PDUJediAnalysis struct {
 	Episodes           []PDUJediEpisode `json:"episodes"`
 }
 
-// CTCasesDetail agrupa el detalle técnico por cada caso de referencia implementado (US-05..US-08).
+// CTCasesDetail agrupa el detalle técnico por cada caso de referencia implementado (US-05..US-09).
 type CTCasesDetail struct {
-	MesaEmbrague    ClutchAnalysis           `json:"mesa_embrague"`
-	FiltroBAborto   FilterBAnalysis          `json:"filtro_b_aborto"`
-	ReservaImagenes ImageReservationAnalysis `json:"reserva_imagenes"`
-	PDUJedi         PDUJediAnalysis          `json:"pdu_jedi"`
+	MesaEmbrague           ClutchAnalysis           `json:"mesa_embrague"`
+	FiltroBAborto          FilterBAnalysis          `json:"filtro_b_aborto"`
+	ReservaImagenes        ImageReservationAnalysis `json:"reserva_imagenes"`
+	PDUJedi                PDUJediAnalysis          `json:"pdu_jedi"`
+	ControlFalsosPositivos FalsePositiveControl     `json:"control_falsos_positivos"`
 }
 
-// CTDiagnosticReport es el reporte diagnóstico auditable y reproducible para GE CT99 (US-04..US-08).
+// CTDiagnosticReport es el reporte diagnóstico auditable y reproducible para GE CT99 (US-04..US-10).
 type CTDiagnosticReport struct {
 	Status           string                     `json:"status"`
 	GeneratedAt      string                     `json:"generated_at"`
@@ -236,15 +242,9 @@ type CTDiagnosticReport struct {
 	RawCountsSummary RawCountsSummary           `json:"raw_counts_summary"`
 	GroupedIncidents []CTDiagnosticIncident     `json:"grouped_incidents"`
 	Cases            CTCasesDetail              `json:"cases"`
+	KnowledgeBase    parser.CTKnowledgeBaseMeta `json:"knowledge_base"`
 	ServerInfo       map[string]interface{}     `json:"server_info,omitempty"`
 }
-
-const (
-	manualRefClutch = "GE 5866660-8EN, Rev. 30 — Global Table Theory / GT1700V Theory & Clutch"
-	manualRefFilter = "GE 5866660-8EN, Rev. 30 — Collimator Functional Diagnostic Tests (Filter B / Home Signal)"
-	manualRefImage  = "GE 5866660-8EN, Rev. 30 — Image Management / DMS Storage & Scan Request Allocation"
-	manualRefPDU    = "GE 5866660-8EN, Rev. 30 — PDU KSS Contactor, JEDI HVDC Bus (70-0501/70-0503) & Rotor HEMIT (110-0904)"
-)
 
 // AnalyzeCT99Diagnostics ejecuta el motor completo de conteo bruto (US-04) y detección/correlación
 // de incidentes de los casos 1 al 4 (US-05..US-08) sobre el contenido íntegro de gesys_ct99.log.
@@ -260,6 +260,12 @@ func AnalyzeCT99Diagnostics(content string, filename string, thresholds CTDiagno
 	}
 	if thresholds.ClutchRecurrenceMinCount <= 0 {
 		thresholds.ClutchRecurrenceMinCount = DefaultCTDiagnosticThresholds().ClutchRecurrenceMinCount
+	}
+	if thresholds.OperatorStopWindowSeconds <= 0 {
+		thresholds.OperatorStopWindowSeconds = DefaultCTDiagnosticThresholds().OperatorStopWindowSeconds
+	}
+	if thresholds.ClutchStudyWindowSeconds <= 0 {
+		thresholds.ClutchStudyWindowSeconds = DefaultCTDiagnosticThresholds().ClutchStudyWindowSeconds
 	}
 
 	records, fileMeta, alarmSummary, err := parser.ParseCT99WithMeta(content, filename, 0)
@@ -289,6 +295,12 @@ func AnalyzeCT99DiagnosticsFromRecords(
 	if thresholds.ClutchRecurrenceMinCount <= 0 {
 		thresholds.ClutchRecurrenceMinCount = 10
 	}
+	if thresholds.OperatorStopWindowSeconds <= 0 {
+		thresholds.OperatorStopWindowSeconds = 5
+	}
+	if thresholds.ClutchStudyWindowSeconds <= 0 {
+		thresholds.ClutchStudyWindowSeconds = 1800
+	}
 
 	// US-04: Conteo bruto exacto por código sin deduplicación
 	rawCodeCounts := buildRawCodeCounts(records, thresholds.TopRawCodesLimit)
@@ -304,6 +316,12 @@ func AnalyzeCT99DiagnosticsFromRecords(
 
 	// US-08: Caso 4 — Cascada PDU / JEDI
 	pduJedi := analyzePDUJediCase(records, thresholds)
+
+	// US-09: Caso 5 — Control de Falsos Positivos (STOP operador + Estudios completados con avisos de embrague)
+	falsePos := analyzeFalsePositivesCase(records, clutch, thresholds)
+
+	// US-10: Base de Referencias Técnicas GE y Umbrales Versionados
+	kbMeta := BuildCTKnowledgeBaseMeta(thresholds)
 
 	// Consolidar incidentes agrupados ordenados por prioridad clínica (Crítica -> Mayor -> Menor -> Warning)
 	grouped := buildGroupedIncidents(len(records), clutch, filterB, imgAlloc, pduJedi)
@@ -327,11 +345,13 @@ func AnalyzeCT99DiagnosticsFromRecords(
 		RawCountsSummary: rawSummary,
 		GroupedIncidents: grouped,
 		Cases: CTCasesDetail{
-			MesaEmbrague:    clutch,
-			FiltroBAborto:   filterB,
-			ReservaImagenes: imgAlloc,
-			PDUJedi:         pduJedi,
+			MesaEmbrague:           clutch,
+			FiltroBAborto:          filterB,
+			ReservaImagenes:        imgAlloc,
+			PDUJedi:                pduJedi,
+			ControlFalsosPositivos: falsePos,
 		},
+		KnowledgeBase: kbMeta,
 	}
 }
 
@@ -475,7 +495,7 @@ func analyzeClutchCase(records []parser.GELogRecord, thresholds CTDiagnosticThre
 		Hypothesis:         "Posible intermitencia en arnés de camilla, conectores, embrague electromagnético o tarjeta GTCB — hipótesis pendiente de medición eléctrica y verificación física en campo.",
 		ConfirmationStatus: "pending_field_measurement",
 		MethodologicalNote: "La frecuencia por sí sola no demuestra causalidad; el conteo bruto de avisos debe evaluarse junto a la continuidad operativa de estudios.",
-		ManualReference:    manualRefClutch,
+		ManualReference:    func() string { _, r := manualRefForCase("MESA_EMBRAGUE"); return r }(),
 	}
 
 	channelSet := make(map[string]struct{})
@@ -722,7 +742,7 @@ func analyzeFilterBCase(records []parser.GELogRecord, thresholds CTDiagnosticThr
 			Impact:             "Aborto del escaneo vinculado por fallo de posicionamiento de Filtro B / colimador y notificación CCB.",
 			Hypothesis:         "Desfase entre posición de motor/encoder y objetivo del Filtro B; revisar señal de origen (home/origin sensor), mecanismo de filtro y tarjeta de control CCB — pendiente de confirmación técnica en el equipo.",
 			ConfirmationStatus: "pending_technical_confirmation",
-			ManualReference:    manualRefFilter,
+			ManualReference:    func() string { _, r := manualRefForCase("FILTRO_B_ABORTO"); return r }(),
 			Events:             refs,
 		}
 		res.Episodes = append(res.Episodes, ep)
@@ -842,7 +862,7 @@ func analyzeImageReservationCase(records []parser.GELogRecord, thresholds CTDiag
 			Impact:             "Fallo confirmado en la reserva de espacio de imágenes: el sistema no pudo construir la solicitud de escaneo.",
 			Hypothesis:         "Posible agotamiento de capacidad de almacenamiento de imágenes, fragmentación o anomalía en el gestor DMS — causa de capacidad o DMS pendiente de verificación en consola.",
 			ConfirmationStatus: "pending_capacity_or_dms_check",
-			ManualReference:    manualRefImage,
+			ManualReference:    func() string { _, r := manualRefForCase("RESERVA_IMAGENES"); return r }(),
 			Events:             refs,
 		}
 		res.Episodes = append(res.Episodes, ep)
@@ -976,7 +996,7 @@ func analyzePDUJediCase(records []parser.GELogRecord, thresholds CTDiagnosticThr
 			Impact:             "Interrupción de potencia HVDC y desaceleración/parada protectora del rotor del tubo (cascada PDU → JEDI → Rotor).",
 			Hypothesis:         "Apertura del contactor KSS seguida por caída de bus DC, fuente de compuerta, error HEMIT y parada del rotor; el origen físico/eléctrico de la apertura de KSS permanece pendiente de verificación en PDU/interlocks/acometida.",
 			ConfirmationStatus: "pending_kss_origin_check",
-			ManualReference:    manualRefPDU,
+			ManualReference:    func() string { _, r := manualRefForCase("PDU_JEDI"); return r }(),
 			Events:             refs,
 		}
 		res.Episodes = append(res.Episodes, ep)
@@ -1026,6 +1046,7 @@ func buildGroupedIncidents(
 				"complete_cascade": ep.CompleteCascade,
 				"duration_seconds": ep.DurationSeconds,
 			},
+			ManualRefID:     "REF-GE-PDU-JEDI",
 			ManualReference: ep.ManualReference,
 			RelatedEvents:   ep.Events,
 		})
@@ -1077,6 +1098,7 @@ func buildGroupedIncidents(
 			ConfirmationStatus:  ep.ConfirmationStatus,
 			MethodologicalNotes: notes,
 			Evidence:            ev,
+			ManualRefID:         "REF-GE-FILTER-B",
 			ManualReference:     ep.ManualReference,
 			RelatedEvents:       ep.Events,
 		})
@@ -1135,7 +1157,8 @@ func buildGroupedIncidents(
 				"Confirmado el fallo de asignación de espacio de imagen; la causa raíz (capacidad de disco/BD vs. falla DMS) requiere verificación en consola.",
 			},
 			Evidence:        ev,
-			ManualReference: manualRefImage,
+			ManualRefID:     "REF-GE-IMAGE-ALLOC",
+			ManualReference: peak.ManualReference,
 			RelatedEvents:   peak.Events,
 		})
 	}
@@ -1169,6 +1192,7 @@ func buildGroupedIncidents(
 				"channels_detected":     clutch.ChannelsDetected,
 				"recurrent":             clutch.Recurrent,
 			},
+			ManualRefID:     "REF-GE-CLUTCH",
 			ManualReference: clutch.ManualReference,
 			RelatedEvents:   clutch.SampleEvents,
 		})

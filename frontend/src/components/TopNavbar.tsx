@@ -133,7 +133,7 @@ export function TopNavbar() {
     if (pathname?.startsWith("/diagnostics")) {
       return {
         title: "Diagnóstico Forense & Correlación CT99",
-        desc: "Conteo bruto exacto (US-04) y correlación de casos Mesa/Embrague, Filtro B, Reserva y PDU/JEDI (US-05..US-08)",
+        desc: "Conteo bruto exacto (US-04), 5 casos correlacionados con control de falsos positivos (US-05..US-09) y referencias GE (US-10)",
       }
     }
     if (pathname?.startsWith("/warmup")) {

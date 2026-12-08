@@ -85,6 +85,8 @@ func main() {
 	mux.HandleFunc("/api/v1/hardware/summary", hardwareHandler.HardwareSummaryHandler)
 	mux.HandleFunc("/api/v1/ct/diagnostics/summary", hardwareHandler.CTDiagnosticsSummaryHandler)
 	mux.HandleFunc("/api/ct/diagnostics/summary", hardwareHandler.CTDiagnosticsSummaryHandler)
+	mux.HandleFunc("/api/v1/ct/diagnostics/references", hardwareHandler.CTManualReferencesHandler)
+	mux.HandleFunc("/api/ct/diagnostics/references", hardwareHandler.CTManualReferencesHandler)
 	mux.HandleFunc("/api/v1/hardware/snapshots", hardwareHandler.SnapshotsHandler)
 	mux.HandleFunc("/api/hardware/snapshots", hardwareHandler.SnapshotsHandler)
 	mux.HandleFunc("/api/v1/hardware/interactive-map", hardwareHandler.InteractiveMapHandler)

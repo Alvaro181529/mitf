@@ -31,6 +31,7 @@ import {
   MRICrashSummaryResponse,
   MRICrashFileInspection,
   CTDiagnosticReport,
+  CTManualReferencesResponse,
 } from "@/types"
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
@@ -433,7 +434,7 @@ export async function inspectMRICrashFile(
   return res.json()
 }
 
-// 1.2 Diagnóstico Forense y Correlación de Incidentes CT99 (US-04 .. US-08)
+// 1.2 Diagnóstico Forense y Correlación de Incidentes CT99 (US-04 .. US-10)
 export async function fetchCTDiagnosticsSummary(params?: {
   server_id?: number
   file?: string
@@ -441,10 +442,20 @@ export async function fetchCTDiagnosticsSummary(params?: {
   pdu_window?: number
   collimator_window?: number
   alloc_window?: number
+  stop_window?: number
+  clutch_study_window?: number
 }): Promise<CTDiagnosticReport> {
   const res = await fetch(buildUrl("/api/v1/ct/diagnostics/summary", params), {
     cache: "no-store",
   })
   if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando diagnóstico correlacionado CT99`)
+  return res.json()
+}
+
+export async function fetchCTManualReferences(): Promise<CTManualReferencesResponse> {
+  const res = await fetch(buildUrl("/api/v1/ct/diagnostics/references"), {
+    cache: "no-store",
+  })
+  if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando referencias técnicas GE (US-10)`)
   return res.json()
 }

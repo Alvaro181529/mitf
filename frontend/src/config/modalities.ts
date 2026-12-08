@@ -98,7 +98,7 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
         label: "Diagnóstico Forense CT",
         shortLabel: "Diagnóstico CT",
         icon: Stethoscope,
-        description: "Conteo bruto vs incidentes (US-04..US-08)",
+        description: "Conteo bruto, casos, falsos positivos y refs GE (US-04..US-10)",
       },
       {
         href: "/logs",

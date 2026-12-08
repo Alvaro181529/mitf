@@ -810,13 +810,15 @@ export interface MRICrashSummaryResponse {
 }
 
 // -------------------------------------------------------------
-// Motor de Diagnóstico y Correlación CT99 (US-04 .. US-08)
+// Motor de Diagnóstico y Correlación CT99 (US-04 .. US-10)
 // -------------------------------------------------------------
 export interface CTDiagnosticThresholds {
   collimator_window_seconds: number
   image_reservation_window_seconds: number
   pdu_jedi_window_seconds: number
   clutch_recurrence_min_count: number
+  operator_stop_window_seconds: number
+  clutch_study_window_seconds: number
   top_raw_codes_limit: number
 }
 
@@ -889,6 +891,7 @@ export interface CTDiagnosticIncident {
   confirmation_status: string
   methodological_notes?: string[]
   evidence?: Record<string, unknown>
+  manual_ref_id?: string
   manual_reference?: string
   related_events?: IncidentEventRef[]
 }
@@ -996,6 +999,90 @@ export interface PDUJediAnalysis {
   episodes: PDUJediEpisode[]
 }
 
+export interface OperatorStopEpisode {
+  episode_id: string
+  timestamp_start: string
+  timestamp_end: string
+  exam_series_scan?: string
+  has_pushbutton_260114056: boolean
+  has_operator_abort_245279: boolean
+  correlated_pair: boolean
+  codes_present: string[]
+  classification: "OPERATOR_STOP" | string
+  classification_label: string
+  events: IncidentEventRef[]
+}
+
+export interface CompletedStudyDuringClutch {
+  exam_number: string
+  protocol?: string
+  scan_mode?: string
+  completed_images: number
+  timestamp: string
+  epoch: number
+  clutch_warnings_in_window: number
+  clutch_warnings_total_in_log: number
+  event: IncidentEventRef
+}
+
+export interface FalsePositiveControl {
+  detected: boolean
+  operator_stop_episodes_count: number
+  correlated_operator_stops_count: number
+  code_260114056_count: number
+  code_245279_count: number
+  operator_stops: OperatorStopEpisode[]
+  completed_studies_count: number
+  completed_studies_with_nearby_clutch_count: number
+  completed_images_total: number
+  completed_studies: CompletedStudyDuringClutch[]
+  both_facts_preserved: boolean
+  summary: string
+  methodological_note: string
+  manual_ref_id: string
+  manual_reference: string
+}
+
+export interface GEManualReference {
+  id: string
+  case_code: string
+  us_ref: string
+  title: string
+  manual_document: string
+  section: string
+  subsystem: string
+  ermes_codes: string[]
+  default_alarm_category: AlarmCategory
+  impact_summary: string
+  verification_guidance: string
+  confirmation_required: boolean
+}
+
+export interface ThresholdDescriptor {
+  key: string
+  label: string
+  value: number
+  unit: string
+  purpose: string
+}
+
+export interface CTKnowledgeBaseMeta {
+  mitf_version: string
+  ruleset_version: string
+  primary_manual: string
+  equipment_reference: string
+  timezone_policy: string
+  methodology_rules: string[]
+  threshold_descriptors: ThresholdDescriptor[]
+  manual_references: GEManualReference[]
+}
+
+export interface CTManualReferencesResponse {
+  status: string
+  generated_at: string
+  knowledge_base: CTKnowledgeBaseMeta
+}
+
 export interface CTDiagnosticReport {
   status: string
   generated_at: string
@@ -1010,6 +1097,8 @@ export interface CTDiagnosticReport {
     filtro_b_aborto: FilterBAnalysis
     reserva_imagenes: ImageReservationAnalysis
     pdu_jedi: PDUJediAnalysis
+    control_falsos_positivos: FalsePositiveControl
   }
+  knowledge_base: CTKnowledgeBaseMeta
   server_info?: ServerInfo
 }
