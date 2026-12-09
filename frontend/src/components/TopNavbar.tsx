@@ -132,8 +132,8 @@ export function TopNavbar() {
     }
     if (pathname?.startsWith("/diagnostics")) {
       return {
-        title: "Diagnóstico Forense & Correlación CT99",
-        desc: "Conteo bruto exacto (US-04), 5 casos correlacionados con control de falsos positivos (US-05..US-09) y referencias GE (US-10)",
+        title: "Resumen Ejecutivo & Diagnóstico CT99",
+        desc: "Hoja Ejecutiva auditable (US-12), indicadores interactivos por categoría (US-11), 5 casos correlacionados y referencias GE (US-04..US-12)",
       }
     }
     if (pathname?.startsWith("/warmup")) {

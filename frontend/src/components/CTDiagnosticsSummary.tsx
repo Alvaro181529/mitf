@@ -1,17 +1,23 @@
 "use client"
 
 import React, { useState, useEffect, useCallback, useMemo } from "react"
+import { useRouter } from "next/navigation"
 import {
   CTDiagnosticReport,
   IncidentEventRef,
   AlarmCategory,
+  LogFileInfo,
 } from "@/types"
-import { fetchCTDiagnosticsSummary } from "@/lib/api"
+import { fetchCTDiagnosticsSummary, fetchLogFiles } from "@/lib/api"
 import { useApp } from "@/context/AppContext"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog } from "@/components/ui/dialog"
+import {
+  AlarmCategoryKPIPanel,
+  AlarmCategoryFilterValue,
+} from "@/components/AlarmCategoryKPIPanel"
 import {
   Stethoscope,
   RefreshCw,
@@ -24,7 +30,6 @@ import {
   AlertTriangle,
   AlertCircle,
   Info,
-  Layers,
   Database,
   Zap,
   Sliders,
@@ -40,6 +45,10 @@ import {
   SlidersHorizontal,
   FileCheck2,
   Scale,
+  FolderOpen,
+  ExternalLink,
+  ClipboardCheck,
+  Filter,
 } from "lucide-react"
 
 interface CTDiagnosticsSummaryProps {
@@ -76,8 +85,8 @@ function AlarmBadge({ category, label }: { category: AlarmCategory; label?: stri
       )
     case "WARNING":
       return (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-yellow-950/80 text-yellow-200 border border-yellow-500/50 font-mono text-[10px] font-semibold">
-          <AlertCircle className="w-3 h-3 text-yellow-400" /> {label || "Warning"}
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-950/85 text-sky-200 border border-sky-400/55 font-mono text-[10px] font-semibold">
+          <AlertCircle className="w-3 h-3 text-yellow-300" /> {label || "Advertencia"}
         </span>
       )
     default:
@@ -90,6 +99,7 @@ function AlarmBadge({ category, label }: { category: AlarmCategory; label?: stri
 }
 
 export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
+  const router = useRouter()
   const { selectedServerId } = useApp()
   const effectiveServerId = serverId ?? selectedServerId ?? undefined
 
@@ -97,6 +107,13 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [copiedHash, setCopiedHash] = useState(false)
+  const [showFullHash, setShowFullHash] = useState(false)
+  const [availableFiles, setAvailableFiles] = useState<LogFileInfo[]>([])
+  const [selectedFile, setSelectedFile] = useState<string>("gesys_ct99.log")
+
+  // US-11: Filtro interactivo por categoría de alarma
+  const [activeCategoryFilter, setActiveCategoryFilter] = useState<AlarmCategoryFilterValue>("")
+
   const [codeSearch, setCodeSearch] = useState("")
   const [showAllImgEpisodes, setShowAllImgEpisodes] = useState(false)
   const [showAllStops, setShowAllStops] = useState(false)
@@ -108,12 +125,34 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
   const [inspectEvents, setInspectEvents] = useState<IncidentEventRef[] | null>(null)
   const [expandedRawIdx, setExpandedRawIdx] = useState<number | null>(null)
 
+  useEffect(() => {
+    let active = true
+    fetchLogFiles(effectiveServerId)
+      .then((res) => {
+        if (!active || !res?.files) return
+        const ctFiles = res.files.filter(
+          (f) => f.name.startsWith("gesys_ct") || f.name.endsWith(".clg") || f.name.includes("ct99")
+        )
+        ctFiles.sort((a, b) => {
+          if (a.name === "gesys_ct99.log") return -1
+          if (b.name === "gesys_ct99.log") return 1
+          return b.mod_time.localeCompare(a.mod_time)
+        })
+        setAvailableFiles(ctFiles)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [effectiveServerId])
+
   const loadReport = useCallback(async () => {
     try {
       setLoading(true)
       setError(null)
       const data = await fetchCTDiagnosticsSummary({
         server_id: effectiveServerId,
+        file: selectedFile || "gesys_ct99.log",
         top_codes: 0, // traer tabla completa de códigos distintos para US-04
       })
       setReport(data)
@@ -122,11 +161,42 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
     } finally {
       setLoading(false)
     }
-  }, [effectiveServerId])
+  }, [effectiveServerId, selectedFile])
 
   useEffect(() => {
-    loadReport()
-  }, [loadReport])
+    let active = true
+    const run = async () => {
+      try {
+        const data = await fetchCTDiagnosticsSummary({
+          server_id: effectiveServerId,
+          file: selectedFile || "gesys_ct99.log",
+          top_codes: 0,
+        })
+        if (!active) return
+        setError(null)
+        setReport(data)
+      } catch (err: unknown) {
+        if (!active) return
+        setError(err instanceof Error ? err.message : "Error cargando diagnóstico CT99")
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [effectiveServerId, selectedFile])
+
+  const openLogsWithParams = (opts: { alarm_category?: string; search?: string; exam?: string }) => {
+    const sp = new URLSearchParams()
+    if (selectedFile) sp.set("file", selectedFile)
+    if (opts.alarm_category) sp.set("alarm_category", opts.alarm_category)
+    if (opts.search) sp.set("search", opts.search)
+    if (opts.exam) sp.set("exam", opts.exam)
+    const qs = sp.toString()
+    router.push(qs ? `/logs?${qs}` : "/logs")
+  }
 
   const handleCopyHash = () => {
     if (!report?.file_meta?.file_sha256) return
@@ -141,19 +211,38 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
     setExpandedRawIdx(null)
   }
 
+  const matchesCategoryFilter = useCallback(
+    (cat: string) => {
+      if (!activeCategoryFilter) return true
+      const norm = (cat || "").toUpperCase()
+      if (activeCategoryFilter === "ALARMS") {
+        return norm === "CRITICAL" || norm === "MAJOR" || norm === "MINOR" || norm === "WARNING"
+      }
+      return norm === activeCategoryFilter
+    },
+    [activeCategoryFilter]
+  )
+
+  const filteredGroupedIncidents = useMemo(() => {
+    const list = report?.grouped_incidents || []
+    return list.filter((inc) => matchesCategoryFilter(inc.alarm_category))
+  }, [report, matchesCategoryFilter])
+
   const filteredRawCodes = useMemo(() => {
     const list = report?.raw_counts_summary?.code_counts || []
     const q = codeSearch.trim().toLowerCase()
-    if (!q) return list
-    return list.filter(
-      (c) =>
+    return list.filter((c) => {
+      if (!matchesCategoryFilter(c.alarm_category)) return false
+      if (!q) return true
+      return (
         c.ermes_code.toLowerCase().includes(q) ||
         c.primary_host.toLowerCase().includes(q) ||
         (c.sample_message || "").toLowerCase().includes(q) ||
         c.alarm_category.toLowerCase().includes(q) ||
         c.alarm_category_label.toLowerCase().includes(q)
-    )
-  }, [report, codeSearch])
+      )
+    })
+  }, [report, codeSearch, matchesCategoryFilter])
 
   const filteredCompletedStudies = useMemo(() => {
     const list = report?.cases?.control_falsos_positivos?.completed_studies || []
@@ -197,15 +286,6 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
   const pduJedi = cases.pdu_jedi
   const falsePos = cases.control_falsos_positivos
 
-  const totalDist = Math.max(alarm_summary.total_records || 1, 1)
-  const distSegments = [
-    { key: "CRITICAL", label: "Críticas", count: alarm_summary.critical, color: "bg-rose-500", text: "text-rose-300" },
-    { key: "MAJOR", label: "Mayores", count: alarm_summary.major, color: "bg-orange-500", text: "text-orange-300" },
-    { key: "MINOR", label: "Menores", count: alarm_summary.minor, color: "bg-amber-400", text: "text-amber-300" },
-    { key: "WARNING", label: "Warnings", count: alarm_summary.warning, color: "bg-yellow-400", text: "text-yellow-300" },
-    { key: "INFO", label: "Info", count: alarm_summary.info, color: "bg-slate-500", text: "text-slate-300" },
-  ]
-
   const formatBytes = (bytes?: number) => {
     if (bytes === undefined || bytes === null) return "N/A"
     const mb = bytes / (1024 * 1024)
@@ -214,161 +294,300 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
 
   return (
     <div className="space-y-6">
-      {/* Cabecera Ejecutiva + Metadatos de Auditoría */}
-      <div className="p-5 rounded-xl border border-slate-800 bg-gradient-to-r from-cyan-950/35 via-slate-900 to-slate-900 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
+      {/* ================================================================ */}
+      {/* US-12 • ENCABEZADO DE AUDITORÍA — HOJA RESUMEN EJECUTIVA        */}
+      {/* ================================================================ */}
+      <div className="p-5 rounded-xl border border-cyan-900/60 bg-gradient-to-br from-cyan-950/35 via-slate-900 to-slate-950 space-y-4 shadow-lg shadow-slate-950/50">
+        <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/60 font-mono text-[10px] font-bold">
+                US-12 • HOJA RESUMEN EJECUTIVA
+              </span>
+              <span className="px-2 py-0.5 rounded bg-blue-950/80 text-blue-300 border border-blue-800/60 font-mono text-[10px]">
+                MITF v{report.mitf_version} · Ruleset v{knowledge_base?.ruleset_version || report.mitf_version}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700 font-mono text-[10px]">
+                {knowledge_base?.primary_manual || "GE 5866660-8EN, Rev. 30"}
+              </span>
+            </div>
             <h2 className="text-xl font-bold text-slate-100 flex items-center gap-2">
               <Stethoscope className="w-5 h-5 text-cyan-400" />
-              Diagnóstico Forense &amp; Correlación de Casos GE CT99 (US-04 a US-10)
+              Vista Resumen Ejecutiva &amp; Diagnóstico Forense GE CT99
             </h2>
-            <p className="text-sm text-slate-400 mt-1">
-              Conteo bruto sin deduplicación · 5 casos correlacionados con control de falsos positivos · Referencias GE 5866660-8EN Rev. 30
+            <p className="text-xs sm:text-sm text-slate-400">
+              Hoja auditable en pantalla: trazabilidad SHA-256, indicadores interactivos por categoría (US-11), separación estricta entre conteo bruto e incidentes agrupados, control de falsos positivos (US-09) y referencias GE (US-10).
             </p>
           </div>
-          <Button variant="outline" size="sm" onClick={loadReport} disabled={loading} className="gap-1.5 self-start lg:self-auto">
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
-            Recalcular Diagnóstico
-          </Button>
-        </div>
 
-        {/* Barra de Trazabilidad Forense */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-800/80 text-[11px] font-mono text-slate-300">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-cyan-300 font-semibold">
-              <Fingerprint className="w-3.5 h-3.5" />
-              {file_meta.filename}
-            </span>
-            <button
-              type="button"
-              onClick={handleCopyHash}
-              title={`SHA-256: ${file_meta.file_sha256}`}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-slate-700 hover:border-cyan-500/60 transition-colors"
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {/* Selector de archivo fuente CT */}
+            <div className="flex items-center gap-2 bg-slate-950/90 border border-slate-800 rounded-lg px-2.5 py-1">
+              <FolderOpen className="w-4 h-4 text-cyan-400" />
+              <select
+                value={selectedFile}
+                onChange={(e) => setSelectedFile(e.target.value)}
+                aria-label="Seleccionar archivo CT fuente"
+                className="bg-transparent text-xs font-mono text-slate-200 focus:outline-none py-1 pr-2"
+              >
+                <option value="gesys_ct99.log" className="bg-slate-900">
+                  gesys_ct99.log (Principal)
+                </option>
+                {availableFiles
+                  .filter((f) => f.name !== "gesys_ct99.log")
+                  .map((f) => (
+                    <option key={f.full_path} value={f.name} className="bg-slate-900">
+                      {f.name} ({f.size})
+                    </option>
+                  ))}
+              </select>
+            </div>
+
+            <Button variant="outline" size="sm" onClick={loadReport} disabled={loading} className="gap-1.5">
+              <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+              Recalcular
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openLogsWithParams({ alarm_category: activeCategoryFilter || undefined })}
+              className="gap-1.5 border-cyan-800/70 text-cyan-300 hover:bg-cyan-950/40"
             >
-              <span className="text-slate-500">SHA-256:</span>
-              <span>{file_meta.file_sha256.slice(0, 16)}…</span>
-              {copiedHash ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-500" />}
-            </button>
-            <span className="inline-flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5 text-slate-500" />
-              {file_meta.first_timestamp} → {file_meta.last_timestamp}
-              <span className="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 text-[10px]">
-                TZ sin confirmar
+              <ExternalLink className="w-3.5 h-3.5" />
+              Visor /logs
+            </Button>
+          </div>
+        </div>
+
+        {/* Ficha de Auditoría Forense (Grilla verificable) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 pt-3 border-t border-slate-800/80 font-mono text-xs">
+          <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+            <span className="text-[10px] uppercase text-slate-500 flex items-center gap-1.5">
+              <Fingerprint className="w-3.5 h-3.5 text-cyan-400" /> Archivo &amp; Integridad SHA-256
+            </span>
+            <div className="text-cyan-300 font-bold truncate" title={file_meta.filename}>
+              {file_meta.filename}
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <button
+                type="button"
+                onClick={handleCopyHash}
+                title="Copiar SHA-256 completo"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 hover:border-cyan-500/60 text-[10px] text-slate-300"
+              >
+                <span>{showFullHash ? file_meta.file_sha256 : `${file_meta.file_sha256.slice(0, 18)}…`}</span>
+                {copiedHash ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-slate-500" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowFullHash((v) => !v)}
+                className="text-[10px] text-cyan-400 hover:text-cyan-300 underline"
+              >
+                {showFullHash ? "ocultar" : "ver 64 hex"}
+              </button>
+            </div>
+            <div className="text-[10px] text-slate-500">
+              {file_meta.total_lines.toLocaleString()} líneas · {formatBytes(file_meta.total_bytes)}
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+            <span className="text-[10px] uppercase text-slate-500 flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5 text-amber-400" /> Cobertura Temporal del Archivo
+            </span>
+            <div className="text-slate-100 font-semibold text-[11px]">
+              {file_meta.first_timestamp}
+            </div>
+            <div className="text-slate-300 text-[11px]">
+              → {file_meta.last_timestamp}
+            </div>
+            <div className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 text-[10px]">
+              Horario del equipo — TZ sin confirmar
+            </div>
+          </div>
+
+          <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+            <span className="text-[10px] uppercase text-slate-500 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5 text-cyan-400" /> Volumen Bruto vs. Incidentes (US-04)
+            </span>
+            <div className="flex items-baseline gap-2">
+              <span className="text-lg font-bold text-slate-100">
+                {raw_counts_summary.total_raw_records.toLocaleString()}
               </span>
-            </span>
+              <span className="text-[11px] text-cyan-400">registros brutos</span>
+            </div>
+            <div className="text-[11px] text-slate-300">
+              <strong className="text-slate-100">{raw_counts_summary.distinct_codes}</strong> códigos distintos ·{" "}
+              <strong className="text-purple-300">{raw_counts_summary.grouped_incidents_count}</strong> incidentes agrupados
+            </div>
+            <div className="text-[10px] text-emerald-400">
+              Deduplicación: desactivada (100% bruto conservado)
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-slate-400">
-            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800">
-              Ventana PDU: ±{thresholds.pdu_jedi_window_seconds}s
+
+          <div className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+            <span className="text-[10px] uppercase text-slate-500 flex items-center gap-1.5">
+              <SlidersHorizontal className="w-3.5 h-3.5 text-blue-400" /> Umbrales Versionados (US-10)
             </span>
-            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800">
-              Ventana Reserva: ±{thresholds.image_reservation_window_seconds}s
-            </span>
-            <span className="px-2 py-0.5 rounded bg-blue-950/60 text-blue-300 border border-blue-800/50">
-              MITF v{report.mitf_version}
-            </span>
+            <div className="flex flex-wrap gap-1 text-[10px] text-slate-300 pt-0.5">
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">PDU ±{thresholds.pdu_jedi_window_seconds}s</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Filtro B ±{thresholds.collimator_window_seconds}s</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Reserva ±{thresholds.image_reservation_window_seconds}s</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">STOP ±{thresholds.operator_stop_window_seconds}s</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Embrague ≥{thresholds.clutch_recurrence_min_count}</span>
+              <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800">Estudio -{thresholds.clutch_study_window_seconds}s</span>
+            </div>
           </div>
+        </div>
+
+        {/* Navegación rápida de secciones de la Hoja Ejecutiva */}
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/60 text-[11px] font-mono">
+          <span className="text-slate-500 mr-1">Secciones:</span>
+          {[
+            { href: "#panel-indicadores-us11", label: "1. Indicadores (US-11)" },
+            { href: "#resumen-incidentes-us12", label: "2. Incidentes Agrupados (US-12)" },
+            { href: "#casos-clinicos", label: "3. Casos 1–4 (US-05..08)" },
+            { href: "#falsos-positivos-us09", label: "4. Falsos Positivos (US-09)" },
+            { href: "#conteo-bruto-us04", label: "5. Conteo Bruto (US-04)" },
+            { href: "#referencias-ge-us10", label: "6. Referencias GE (US-10)" },
+          ].map((sec) => (
+            <a
+              key={sec.href}
+              href={sec.href}
+              className="px-2.5 py-1 rounded-lg bg-slate-900/90 hover:bg-cyan-950/60 text-slate-300 hover:text-cyan-200 border border-slate-800 hover:border-cyan-700/50 transition-colors"
+            >
+              {sec.label}
+            </a>
+          ))}
         </div>
       </div>
 
-      {/* US-04: Separación explícita Conteo Bruto vs. Incidentes Agrupados + 4 Categorías US-03 */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card className="p-4 bg-slate-900/80 border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Conteo Bruto Total (US-04)</span>
-            <Database className="w-4 h-4 text-cyan-400" />
-          </div>
-          <div className="text-2xl font-bold font-mono text-slate-100 mt-1.5">
-            {raw_counts_summary.total_raw_records.toLocaleString()}
-          </div>
-          <div className="text-[11px] font-mono text-cyan-400 mt-1">
-            Sin deduplicar • {raw_counts_summary.distinct_codes} códigos distintos
-          </div>
-        </Card>
+      {/* ================================================================ */}
+      {/* US-11 • PANEL DE INDICADORES Y GRÁFICO INTERACTIVO              */}
+      {/* ================================================================ */}
+      <AlarmCategoryKPIPanel
+        alarmSummary={alarm_summary}
+        activeCategory={activeCategoryFilter}
+        onSelectCategory={setActiveCategoryFilter}
+        onOpenInLogs={(cat) => openLogsWithParams({ alarm_category: cat || undefined })}
+      />
 
-        <Card className="p-4 bg-slate-900/80 border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Incidentes Agrupados</span>
-            <Layers className="w-4 h-4 text-purple-400" />
+      {/* ================================================================ */}
+      {/* US-12 • MATRIZ EJECUTIVA DE INCIDENTES AGRUPADOS                */}
+      {/* ================================================================ */}
+      <Card id="resumen-incidentes-us12" className="border-slate-800 bg-slate-900/85 overflow-hidden">
+        <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-purple-400" />
+              US-12 · Resumen Ejecutivo de Incidentes Agrupados (Separado del Conteo Bruto)
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Mostrando <strong className="text-slate-200">{filteredGroupedIncidents.length}</strong> de{" "}
+              <strong className="text-slate-200">{report.grouped_incidents.length}</strong> incidentes correlacionados
+              {activeCategoryFilter ? ` (filtrado por categoría ${activeCategoryFilter})` : " ordenados por prioridad clínica"} · Los paros manuales OPERATOR_STOP se reportan aparte en US-09.
+            </p>
           </div>
-          <div className="text-2xl font-bold font-mono text-purple-300 mt-1.5">
-            {raw_counts_summary.grouped_incidents_count}
-          </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1">
-            Incidentes de fallo/aviso (excluye OPERATOR_STOP)
-          </div>
-        </Card>
-
-        <Card className="p-4 bg-slate-900/80 border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Críticas / Mayores (US-03)</span>
-            <AlertOctagon className="w-4 h-4 text-rose-400" />
-          </div>
-          <div className="flex items-baseline gap-2 mt-1.5 font-mono">
-            <span className="text-2xl font-bold text-rose-300">{alarm_summary.critical}</span>
-            <span className="text-slate-500">/</span>
-            <span className="text-xl font-bold text-orange-300">{alarm_summary.major}</span>
-          </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1">
-            Críticas (Safe State/PDU) • Mayores (Abort/Reserva)
-          </div>
-        </Card>
-
-        <Card className="p-4 bg-slate-900/80 border-slate-800">
-          <div className="flex items-center justify-between text-xs text-slate-400">
-            <span>Menores / Warnings / Info</span>
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
-          </div>
-          <div className="flex items-baseline gap-1.5 mt-1.5 font-mono text-lg font-bold">
-            <span className="text-amber-300">{alarm_summary.minor.toLocaleString()}</span>
-            <span className="text-slate-600">/</span>
-            <span className="text-yellow-300">{alarm_summary.warning.toLocaleString()}</span>
-            <span className="text-slate-600">/</span>
-            <span className="text-slate-400">{alarm_summary.info.toLocaleString()}</span>
-          </div>
-          <div className="text-[11px] font-mono text-slate-400 mt-1">
-            Total alarmas: {alarm_summary.total_alarms.toLocaleString()}
-          </div>
-        </Card>
-      </div>
-
-      {/* Distribución proporcional de las 4 categorías + Info */}
-      <Card className="p-4 bg-slate-900/75 border-slate-800 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-semibold text-slate-200">
-            Distribución Exacta por Categoría de Alarma (US-03 / US-04)
-          </span>
-          <span className="font-mono text-[11px] text-slate-400">
-            Total bruto: {alarm_summary.total_records.toLocaleString()} registros ({alarm_summary.total_alarms.toLocaleString()} alarmas + {alarm_summary.info.toLocaleString()} info)
-          </span>
+          {activeCategoryFilter && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveCategoryFilter("")}
+              className="h-7 px-2.5 text-xs gap-1 font-mono self-start sm:self-auto"
+            >
+              <Filter className="w-3.5 h-3.5 text-cyan-400" /> Ver todos los incidentes
+            </Button>
+          )}
         </div>
-        <div className="w-full h-3 rounded-full overflow-hidden bg-slate-950 border border-slate-800 flex">
-          {distSegments.map((seg) => {
-            const pct = (seg.count / totalDist) * 100
-            if (seg.count === 0) return null
-            return (
-              <div
-                key={seg.key}
-                style={{ width: `${Math.max(pct, 0.6)}%` }}
-                className={`${seg.color} h-full transition-all`}
-                title={`${seg.label}: ${seg.count.toLocaleString()} (${pct.toFixed(2)}%)`}
-              />
-            )
-          })}
-        </div>
-        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[11px] font-mono">
-          {distSegments.map((seg) => {
-            const pct = (seg.count / totalDist) * 100
-            return (
-              <span key={seg.key} className="inline-flex items-center gap-1.5 text-slate-400">
-                <span className={`w-2.5 h-2.5 rounded-sm ${seg.color}`} />
-                <span className={seg.text}>{seg.label}:</span>
-                <strong className="text-slate-100">{seg.count.toLocaleString()}</strong>
-                <span className="text-slate-500">({pct.toFixed(1)}%)</span>
-              </span>
-            )
-          })}
-        </div>
+
+        {filteredGroupedIncidents.length > 0 ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs text-slate-300">
+              <thead className="bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th className="px-4 py-2.5">Incidente / Caso</th>
+                  <th className="px-4 py-2.5">Categoría</th>
+                  <th className="px-4 py-2.5 text-right">Episodios / Eventos</th>
+                  <th className="px-4 py-2.5">Ventana Temporal</th>
+                  <th className="px-4 py-2.5">Estado &amp; Ref. GE</th>
+                  <th className="px-4 py-2.5 text-right">Auditoría</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/70">
+                {filteredGroupedIncidents.map((inc) => (
+                  <tr key={inc.id} className="hover:bg-slate-800/40 align-top">
+                    <td className="px-4 py-3 max-w-md">
+                      <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                        <span className="px-1.5 py-0.5 rounded bg-slate-950 text-cyan-300 border border-slate-700 font-bold">
+                          {inc.us_ref}
+                        </span>
+                        <span className="text-slate-400">{inc.id}</span>
+                        {inc.exam_series_scan && (
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40">
+                            Scan {inc.exam_series_scan}
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-semibold text-slate-100 mt-1">{inc.title}</div>
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{inc.impact}</p>
+                    </td>
+                    <td className="px-4 py-3 whitespace-nowrap">
+                      <AlarmBadge category={inc.alarm_category} label={inc.alarm_category_label} />
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
+                      <div className="font-bold text-slate-100">{inc.episode_count} ep.</div>
+                      <div className="text-[11px] text-cyan-300">
+                        {inc.related_events_count.toLocaleString()} ev. ({inc.percentage_of_total.toFixed(2)}%)
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                      <div>{inc.time_window_start || "—"}</div>
+                      {inc.time_window_end && inc.time_window_end !== inc.time_window_start && (
+                        <div className="text-slate-500">→ {inc.time_window_end}</div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 space-y-1">
+                      <span className="inline-block px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 font-mono text-[10px]">
+                        {CONFIRMATION_LABELS[inc.confirmation_status] || inc.confirmation_status}
+                      </span>
+                      <div className="font-mono text-[10px] text-blue-300">
+                        {inc.manual_ref_id || "GE 5866660-8EN"}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        {inc.related_events && inc.related_events.length > 0 && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openInspector(`${inc.id} — ${inc.title}`, inc.related_events || [])}
+                            className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300 gap-1"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> SR..EN
+                          </Button>
+                        )}
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openLogsWithParams({ alarm_category: inc.alarm_category })}
+                          className="h-7 px-2 text-[11px] text-slate-300 hover:text-cyan-300 gap-1"
+                          title="Abrir eventos de esta categoría en el Visor de Logs"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </Button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="p-6 text-center text-xs text-slate-400 font-mono">
+            No existen incidentes agrupados bajo la categoría seleccionada ({activeCategoryFilter}). Haz clic en &ldquo;Ver todos los incidentes&rdquo; o consulta la tabla de conteo bruto (US-04) más abajo.
+          </div>
+        )}
       </Card>
 
       {/* Nota Metodológica US-04 */}
@@ -383,9 +602,9 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
       {/* ================================================================ */}
       {/* CASOS CORRELACIONADOS (US-05, US-06, US-07, US-08)              */}
       {/* ================================================================ */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+      <div id="casos-clinicos" className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         {/* CASO 4 (US-08): PDU / JEDI */}
-        <Card className="p-5 bg-slate-900/80 border-rose-900/60 space-y-4">
+        <Card className={`p-5 bg-slate-900/80 border-rose-900/60 space-y-4 transition-opacity ${!matchesCategoryFilter("CRITICAL") ? "opacity-45" : ""}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -484,7 +703,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
         </Card>
 
         {/* CASO 1 (US-05): MESA / EMBRAGUE */}
-        <Card className="p-5 bg-slate-900/80 border-yellow-900/50 space-y-4">
+        <Card className={`p-5 bg-slate-900/80 border-sky-900/60 space-y-4 transition-opacity ${!matchesCategoryFilter("WARNING") ? "opacity-45" : ""}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -562,7 +781,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
         </Card>
 
         {/* CASO 2 (US-06): FILTRO B / ABORTO */}
-        <Card className="p-5 bg-slate-900/80 border-orange-900/50 space-y-4">
+        <Card className={`p-5 bg-slate-900/80 border-orange-900/50 space-y-4 transition-opacity ${!matchesCategoryFilter("MAJOR") ? "opacity-45" : ""}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -660,7 +879,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
         </Card>
 
         {/* CASO 3 (US-07): RESERVA DE IMÁGENES */}
-        <Card className="p-5 bg-slate-900/80 border-orange-900/50 space-y-4">
+        <Card className={`p-5 bg-slate-900/80 border-orange-900/50 space-y-4 transition-opacity ${!matchesCategoryFilter("MAJOR") ? "opacity-45" : ""}`}>
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="flex items-center gap-2">
@@ -766,7 +985,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
       {/* US-09 • CASO 5: CONTROL DE FALSOS POSITIVOS                     */}
       {/* ================================================================ */}
       {falsePos && (
-        <Card className="p-5 bg-slate-900/85 border-emerald-900/60 space-y-5">
+        <Card id="falsos-positivos-us09" className="p-5 bg-slate-900/85 border-emerald-900/60 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1003,14 +1222,16 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
       {/* ================================================================ */}
       {/* TABLA US-04: CONTEO BRUTO EXACTO POR CÓDIGO ERMES               */}
       {/* ================================================================ */}
-      <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
+      <Card id="conteo-bruto-us04" className="border-slate-800 bg-slate-900/80 overflow-hidden">
         <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-bold text-slate-100">
               US-04 · Tabla de Conteo Bruto Exacto por Código Ermes ({raw_counts_summary.distinct_codes} códigos distintos)
             </h3>
             <p className="text-xs text-slate-400">
-              Total acumulado sin deduplicar: {raw_counts_summary.total_raw_records.toLocaleString()} registros
+              Total acumulado sin deduplicar: {raw_counts_summary.total_raw_records.toLocaleString()} registros · Mostrando{" "}
+              <strong className="text-cyan-300">{filteredRawCodes.length}</strong> de {raw_counts_summary.distinct_codes} códigos
+              {activeCategoryFilter ? ` (categoría ${activeCategoryFilter})` : ""}
             </p>
           </div>
           <div className="relative w-full sm:w-72">
@@ -1041,7 +1262,15 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
               {filteredRawCodes.map((row) => (
                 <tr key={row.ermes_code} className="hover:bg-slate-800/40">
                   <td className="px-4 py-2 font-bold text-amber-300 whitespace-nowrap">
-                    {row.ermes_code}
+                    <button
+                      type="button"
+                      onClick={() => openLogsWithParams({ search: row.ermes_code })}
+                      title={`Buscar código ${row.ermes_code} en el Visor de Logs`}
+                      className="inline-flex items-center gap-1 hover:text-cyan-300 underline-offset-2 hover:underline"
+                    >
+                      {row.ermes_code}
+                      <ExternalLink className="w-3 h-3 opacity-60" />
+                    </button>
                   </td>
                   <td className="px-4 py-2 text-right font-bold text-slate-100 whitespace-nowrap">
                     {row.count.toLocaleString()}
@@ -1070,7 +1299,7 @@ export function CTDiagnosticsSummary({ serverId }: CTDiagnosticsSummaryProps) {
       {/* US-10 • BASE DE REFERENCIAS TÉCNICAS GE Y UMBRALES VERSIONADOS  */}
       {/* ================================================================ */}
       {knowledge_base && (
-        <Card className="p-5 bg-slate-900/80 border-blue-900/60 space-y-5">
+        <Card id="referencias-ge-us10" className="p-5 bg-slate-900/80 border-blue-900/60 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-4">
             <div>
               <div className="flex flex-wrap items-center gap-2">

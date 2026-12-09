@@ -1,6 +1,8 @@
 "use client"
 
-import React, { useState, useEffect, useMemo, useCallback } from "react"
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
+import Link from "next/link"
+import { AlarmCategoryKPIPanel } from "@/components/AlarmCategoryKPIPanel"
 import {
   LogEntry,
   LogPagination,
@@ -151,15 +153,37 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
   const [copiedHash, setCopiedHash] = useState(false)
   const [showRawBlock, setShowRawBlock] = useState(false)
 
-  // Resetear archivo y filtros al cambiar de servidor o modalidad
+  // Preservar parámetros de URL (?alarm_category=, ?search=, ?exam=, ?file=) al navegar desde Resumen Ejecutivo (/diagnostics)
+  const initializedFromUrlRef = useRef(false)
+  const prevServerKeyRef = useRef<string | null>(null)
+
   useEffect(() => {
-    setSelectedFile(isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log")
-    setHostFilter("")
-    setCategoryFilter("")
-    setSeverityFilter("")
-    setAlarmCategoryFilter("")
-    setExamFilter("")
-    setPage(1)
+    const serverKey = `${serverId ?? "default"}:${isMRIServer ? "MRI" : "CT"}`
+    if (!initializedFromUrlRef.current && typeof window !== "undefined") {
+      initializedFromUrlRef.current = true
+      prevServerKeyRef.current = serverKey
+      const sp = new URLSearchParams(window.location.search)
+      const qFile = sp.get("file")
+      const qAlarm = sp.get("alarm_category")
+      const qSearch = sp.get("search")
+      const qExam = sp.get("exam")
+      setSelectedFile(qFile || (isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log"))
+      if (qAlarm) setAlarmCategoryFilter(qAlarm.toUpperCase())
+      if (qSearch) setSearchQuery(qSearch)
+      if (qExam) setExamFilter(qExam)
+      setPage(1)
+      return
+    }
+    if (prevServerKeyRef.current !== serverKey) {
+      prevServerKeyRef.current = serverKey
+      setSelectedFile(isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log")
+      setHostFilter("")
+      setCategoryFilter("")
+      setSeverityFilter("")
+      setAlarmCategoryFilter("")
+      setExamFilter("")
+      setPage(1)
+    }
   }, [serverId, isMRIServer])
 
   useEffect(() => {
@@ -244,11 +268,6 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
 
   const toggleCategoryFilter = (cat: string) => {
     setCategoryFilter((prev) => (prev === cat ? "" : cat))
-    setPage(1)
-  }
-
-  const toggleAlarmCategoryFilter = (cat: string) => {
-    setAlarmCategoryFilter((prev) => (prev === cat ? "" : cat))
     setPage(1)
   }
 
@@ -636,11 +655,6 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
     categoryFilter || alarmCategoryFilter || examFilter || severityFilter || hostFilter || searchQuery
   )
 
-  const formatPercent = (part: number, total: number) => {
-    if (!total) return "0%"
-    return `${((part / total) * 100).toFixed(1)}%`
-  }
-
   const hasClinicalEvidence = (log: LogEntry) =>
     Boolean(
       log.exam_series_scan ||
@@ -727,6 +741,15 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
             </select>
           </div>
 
+          {!isMRIView && (
+            <Link
+              href="/diagnostics"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/40 hover:bg-cyan-950/70 text-cyan-200 text-xs font-medium transition-colors"
+            >
+              <Stethoscope className="h-3.5 w-3.5 text-cyan-400" />
+              Resumen Ejecutivo
+            </Link>
+          )}
           <Button variant="outline" size="sm" onClick={loadLogs} disabled={loading} className="gap-1.5">
             <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
             Recargar
@@ -791,140 +814,16 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         </div>
       )}
 
-      {/* US-03: KPIs de 4 Categorías de Alarma para CT99 (Filtros interactivos en 1 clic) */}
+      {/* US-11: Panel de Indicadores y Gráfico de Distribución por Categoría (Filtros interactivos en 1 clic) */}
       {!mriStats && alarmSummary && (
-        <div className="space-y-2.5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("CRITICAL")}
-              className={`text-left rounded-xl p-4 border transition-all ${
-                alarmCategoryFilter === "CRITICAL"
-                  ? "bg-rose-950/55 border-rose-500 ring-1 ring-rose-500/50"
-                  : "bg-slate-900/80 border-slate-800 hover:border-rose-500/50"
-              }`}
-            >
-              <div className="flex items-center justify-between text-slate-400">
-                <span className="text-xs font-semibold text-rose-200">Alarmas Críticas</span>
-                <AlertOctagon className="w-4 h-4 text-rose-400" />
-              </div>
-              <div className="flex items-baseline justify-between mt-2">
-                <span className="text-2xl font-bold font-mono text-rose-300">
-                  {alarmSummary.critical.toLocaleString()}
-                </span>
-                <span className="text-[10px] font-mono text-rose-400">
-                  {formatPercent(alarmSummary.critical, alarmSummary.total_records)} • Safe State / PDU
-                </span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("MAJOR")}
-              className={`text-left rounded-xl p-4 border transition-all ${
-                alarmCategoryFilter === "MAJOR"
-                  ? "bg-orange-950/55 border-orange-500 ring-1 ring-orange-500/50"
-                  : "bg-slate-900/80 border-slate-800 hover:border-orange-500/50"
-              }`}
-            >
-              <div className="flex items-center justify-between text-slate-400">
-                <span className="text-xs font-semibold text-orange-200">Alarmas Mayores</span>
-                <ShieldAlert className="w-4 h-4 text-orange-400" />
-              </div>
-              <div className="flex items-baseline justify-between mt-2">
-                <span className="text-2xl font-bold font-mono text-orange-300">
-                  {alarmSummary.major.toLocaleString()}
-                </span>
-                <span className="text-[10px] font-mono text-orange-400">
-                  {formatPercent(alarmSummary.major, alarmSummary.total_records)} • Abort / Reserva
-                </span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("MINOR")}
-              className={`text-left rounded-xl p-4 border transition-all ${
-                alarmCategoryFilter === "MINOR"
-                  ? "bg-amber-950/55 border-amber-500 ring-1 ring-amber-500/50"
-                  : "bg-slate-900/80 border-slate-800 hover:border-amber-500/50"
-              }`}
-            >
-              <div className="flex items-center justify-between text-slate-400">
-                <span className="text-xs font-semibold text-amber-200">Alarmas Menores</span>
-                <AlertTriangle className="w-4 h-4 text-amber-400" />
-              </div>
-              <div className="flex items-baseline justify-between mt-2">
-                <span className="text-2xl font-bold font-mono text-amber-300">
-                  {alarmSummary.minor.toLocaleString()}
-                </span>
-                <span className="text-[10px] font-mono text-amber-400">
-                  {formatPercent(alarmSummary.minor, alarmSummary.total_records)} • Sec/Soft
-                </span>
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("WARNING")}
-              className={`text-left rounded-xl p-4 border transition-all ${
-                alarmCategoryFilter === "WARNING"
-                  ? "bg-yellow-950/50 border-yellow-500 ring-1 ring-yellow-500/50"
-                  : "bg-slate-900/80 border-slate-800 hover:border-yellow-500/50"
-              }`}
-            >
-              <div className="flex items-center justify-between text-slate-400">
-                <span className="text-xs font-semibold text-yellow-200">Warnings</span>
-                <AlertCircle className="w-4 h-4 text-yellow-400" />
-              </div>
-              <div className="flex items-baseline justify-between mt-2">
-                <span className="text-2xl font-bold font-mono text-yellow-300">
-                  {alarmSummary.warning.toLocaleString()}
-                </span>
-                <span className="text-[10px] font-mono text-yellow-400">
-                  {formatPercent(alarmSummary.warning, alarmSummary.total_records)} • Embrague / Avisos
-                </span>
-              </div>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("ALARMS")}
-              className={`px-2.5 py-1 rounded-lg border transition-colors ${
-                alarmCategoryFilter === "ALARMS"
-                  ? "bg-blue-950/80 text-blue-200 border-blue-500"
-                  : "bg-slate-900/70 text-slate-300 border-slate-800 hover:border-slate-600"
-              }`}
-            >
-              Solo Alarmas ({alarmSummary.total_alarms.toLocaleString()})
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleAlarmCategoryFilter("INFO")}
-              className={`px-2.5 py-1 rounded-lg border transition-colors ${
-                alarmCategoryFilter === "INFO"
-                  ? "bg-slate-800 text-slate-100 border-slate-400"
-                  : "bg-slate-900/70 text-slate-400 border-slate-800 hover:border-slate-600"
-              }`}
-            >
-              Info Operativo ({alarmSummary.info.toLocaleString()})
-            </button>
-            {alarmCategoryFilter && (
-              <button
-                type="button"
-                onClick={() => {
-                  setAlarmCategoryFilter("")
-                  setPage(1)
-                }}
-                className="px-2.5 py-1 rounded-lg text-slate-400 hover:text-white underline"
-              >
-                Ver todos ({alarmSummary.total_records.toLocaleString()})
-              </button>
-            )}
-          </div>
-        </div>
+        <AlarmCategoryKPIPanel
+          alarmSummary={alarmSummary}
+          activeCategory={alarmCategoryFilter}
+          onSelectCategory={(cat) => {
+            setAlarmCategoryFilter(cat)
+            setPage(1)
+          }}
+        />
       )}
 
       {/* KPIs de Diagnóstico Rápido MRI (Filtros interactivos en 1 clic) */}
