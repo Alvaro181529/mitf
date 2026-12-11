@@ -36,7 +36,7 @@ import {
 
 const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
 
-function buildUrl(path: string, params?: Record<string, string | number | undefined>): string {
+function buildUrl(path: string, params?: Record<string, string | number | boolean | undefined>): string {
   const url = new URL(`${BASE_URL}${path}`)
   if (params) {
     Object.entries(params).forEach(([key, val]) => {
@@ -167,21 +167,28 @@ export async function closeATRECTicket(ticketId: string): Promise<{ data: Ticket
 }
 
 // 4. Logs Viewer
-export async function fetchLogs(params: {
-  server_id?: number
-  file?: string
-  category?: string
-  alarm_category?: string
-  exam?: string
-  ermes_code?: string
-  severity?: string
-  host?: string
-  search?: string
-  device?: string
-  page?: number
-  limit?: number
-}): Promise<PaginatedLogsResponse> {
-  const res = await fetch(buildUrl("/api/logs", params), { cache: "no-store" })
+export async function fetchLogs(
+  params: {
+    server_id?: number
+    file?: string
+    category?: string
+    alarm_category?: string
+    exam?: string
+    ermes_code?: string
+    severity?: string
+    host?: string
+    search?: string
+    device?: string
+    page?: number
+    limit?: number
+    refresh?: boolean
+  },
+  options?: { signal?: AbortSignal }
+): Promise<PaginatedLogsResponse> {
+  const res = await fetch(buildUrl("/api/logs", params), {
+    cache: "no-store",
+    signal: options?.signal,
+  })
   if (!res.ok) throw new Error(`HTTP ${res.status}: Error consultando logs`)
   return res.json()
 }

@@ -1,8 +1,13 @@
 "use client"
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
+import React, { useState, useEffect, useMemo } from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { AlarmCategoryKPIPanel } from "@/components/AlarmCategoryKPIPanel"
+import {
+  TraceabilityExplorerModal,
+  TraceableEvent,
+} from "@/components/TraceabilityExplorerModal"
 import {
   LogEntry,
   LogPagination,
@@ -18,7 +23,6 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input, Select } from "@/components/ui/input"
-import { Dialog } from "@/components/ui/dialog"
 import {
   FileText,
   Search,
@@ -30,13 +34,14 @@ import {
   Info,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   ChevronUp,
   ChevronDown,
   ArrowUpDown,
   Eye,
   Copy,
   Check,
-  Wrench,
   Magnet,
   Disc,
   Sliders,
@@ -47,7 +52,8 @@ import {
   Fingerprint,
   Clock,
   Stethoscope,
-  Code2,
+  Hash,
+  Filter,
 } from "lucide-react"
 
 export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: number }> = {
@@ -84,6 +90,8 @@ export const HOST_FRIENDLY_NAMES: Record<string, { label: string; subsystemId: n
 type SortField = "sr_id" | "severity" | "date" | "host" | "ermes_code" | "message"
 type SortOrder = "asc" | "desc" | null
 
+const PAGE_SIZE_OPTIONS = [25, 50, 100, 200] as const
+
 const ALARM_CATEGORY_RANK: Record<string, number> = {
   CRITICAL: 5,
   MAJOR: 4,
@@ -92,12 +100,31 @@ const ALARM_CATEGORY_RANK: Record<string, number> = {
   INFO: 1,
 }
 
+const ALARM_CATEGORY_LABELS: Record<string, string> = {
+  ALARMS: "Todas las Alarmas",
+  CRITICAL: "Crítica",
+  MAJOR: "Mayor",
+  MINOR: "Menor",
+  WARNING: "Advertencia",
+  INFO: "Info Operativo",
+}
+
+function useDebouncedValue<T>(value: T, delayMs: number): T {
+  const [debounced, setDebounced] = useState(value)
+  useEffect(() => {
+    const id = setTimeout(() => setDebounced(value), delayMs)
+    return () => clearTimeout(id)
+  }, [value, delayMs])
+  return debounced
+}
+
 interface LogsViewerProps {
   serverId?: number
   onAutoFillATREC?: (data: ATRECInitialData) => void
 }
 
 export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
+  const searchParams = useSearchParams()
   const { activeModality, activeServer, serverList } = useApp()
 
   const currentServerConfig = useMemo(() => {
@@ -115,14 +142,48 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     )
   }, [activeModality, currentServerConfig])
 
+  // Estado inicial sincronizado desde URL (?file=, ?alarm_category=, ?ermes_code=, ?exam=, ?search=, ?host=, ?limit=)
+  const [selectedFileOverride, setSelectedFileOverride] = useState<string>(
+    () => searchParams.get("file") || ""
+  )
+  const [alarmCategoryFilter, setAlarmCategoryFilter] = useState<string>(
+    () => (searchParams.get("alarm_category") || "").toUpperCase()
+  )
+  const [ermesCodeFilter, setErmesCodeFilter] = useState<string>(
+    () => searchParams.get("ermes_code") || searchParams.get("code") || ""
+  )
+  const [examFilter, setExamFilter] = useState<string>(() => searchParams.get("exam") || "")
+  const [searchQuery, setSearchQuery] = useState<string>(() => searchParams.get("search") || "")
+  const [hostFilter, setHostFilter] = useState<string>(() => searchParams.get("host") || "")
+  const [severityFilter, setSeverityFilter] = useState<string>(
+    () => searchParams.get("severity") || ""
+  )
+  const [categoryFilter, setCategoryFilter] = useState<string>(
+    () => searchParams.get("category") || ""
+  )
+  const [page, setPage] = useState<number>(() => {
+    const p = parseInt(searchParams.get("page") || "1", 10)
+    return Number.isFinite(p) && p > 0 ? p : 1
+  })
+  const [pageSize, setPageSize] = useState<number>(() => {
+    const l = parseInt(searchParams.get("limit") || "50", 10)
+    return PAGE_SIZE_OPTIONS.includes(l as (typeof PAGE_SIZE_OPTIONS)[number]) ? l : 50
+  })
+  const [pageJumpInput, setPageJumpInput] = useState<string>("")
+  const [forceRefreshNonce, setForceRefreshNonce] = useState<number>(0)
+
+  // Valores debounced (250 ms) para navegación fluida sin sobrecargar peticiones al escribir (US-14)
+  const debouncedErmesCode = useDebouncedValue(ermesCodeFilter.trim(), 250)
+  const debouncedExam = useDebouncedValue(examFilter.trim(), 250)
+  const debouncedSearch = useDebouncedValue(searchQuery.trim(), 250)
+
+  // Datos cargados desde el backend
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [mriStats, setMriStats] = useState<MRILogStats | null>(null)
   const [fileMeta, setFileMeta] = useState<FileTraceMeta | null>(null)
   const [alarmSummary, setAlarmSummary] = useState<AlarmCategoryCounts | null>(null)
   const [availableFiles, setAvailableFiles] = useState<LogFileInfo[]>([])
-  const [selectedFile, setSelectedFile] = useState<string>("")
   const [currentLoadedFile, setCurrentLoadedFile] = useState<string>("")
-
   const [pagination, setPagination] = useState<LogPagination>({
     current_page: 1,
     total_pages: 1,
@@ -131,66 +192,96 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     has_next: false,
     has_prev: false,
   })
-  const [loading, setLoading] = useState(true)
+  const [loadedRequestKey, setLoadedRequestKey] = useState<string>("")
+  const [hasLoadedOnce, setHasLoadedOnce] = useState<boolean>(false)
   const [error, setError] = useState<string | null>(null)
-
-  // Filtros
-  const [severityFilter, setSeverityFilter] = useState("")
-  const [alarmCategoryFilter, setAlarmCategoryFilter] = useState("")
-  const [examFilter, setExamFilter] = useState("")
-  const [hostFilter, setHostFilter] = useState("")
-  const [categoryFilter, setCategoryFilter] = useState("")
-  const [searchQuery, setSearchQuery] = useState("")
-  const [page, setPage] = useState(1)
 
   // Ordenamiento interactivo por cabeceras
   const [sortField, setSortField] = useState<SortField | null>(null)
   const [sortOrder, setSortOrder] = useState<SortOrder>(null)
 
-  // Modal Detalle & Copiado
-  const [selectedLog, setSelectedLog] = useState<LogEntry | null>(null)
-  const [copied, setCopied] = useState(false)
+  // US-13: Explorador de Trazabilidad (índice sobre sortedLogs)
+  const [selectedLogIndex, setSelectedLogIndex] = useState<number | null>(null)
   const [copiedHash, setCopiedHash] = useState(false)
-  const [showRawBlock, setShowRawBlock] = useState(false)
 
-  // Preservar parámetros de URL (?alarm_category=, ?search=, ?exam=, ?file=) al navegar desde Resumen Ejecutivo (/diagnostics)
-  const initializedFromUrlRef = useRef(false)
-  const prevServerKeyRef = useRef<string | null>(null)
+  // Archivo efectivo respetando compatibilidad de modalidad CT vs MRI
+  const defaultFile = isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log"
+  const effectiveFile = useMemo(() => {
+    if (!selectedFileOverride) return defaultFile
+    if (isMRIServer && selectedFileOverride.includes("ct99")) return defaultFile
+    if (!isMRIServer && selectedFileOverride.includes("lx-mr")) return defaultFile
+    return selectedFileOverride
+  }, [selectedFileOverride, isMRIServer, defaultFile])
 
+  // Clave determinista de petición para detectar recargas sin setState síncrono en useEffect
+  const requestKey = useMemo(
+    () =>
+      JSON.stringify({
+        serverId: serverId ?? null,
+        file: effectiveFile,
+        category: categoryFilter,
+        alarm_category: alarmCategoryFilter,
+        ermes_code: debouncedErmesCode,
+        exam: debouncedExam,
+        severity: severityFilter,
+        host: hostFilter,
+        search: debouncedSearch,
+        page,
+        limit: pageSize,
+        refresh: forceRefreshNonce,
+      }),
+    [
+      serverId,
+      effectiveFile,
+      categoryFilter,
+      alarmCategoryFilter,
+      debouncedErmesCode,
+      debouncedExam,
+      severityFilter,
+      hostFilter,
+      debouncedSearch,
+      page,
+      pageSize,
+      forceRefreshNonce,
+    ]
+  )
+
+  const isPending = requestKey !== loadedRequestKey
+  const loading = !hasLoadedOnce && isPending
+  const isRefreshing = hasLoadedOnce && isPending
+
+  // Sincronización silenciosa de URL para compartir filtros y conservar estado en recargas (US-14)
   useEffect(() => {
-    const serverKey = `${serverId ?? "default"}:${isMRIServer ? "MRI" : "CT"}`
-    if (!initializedFromUrlRef.current && typeof window !== "undefined") {
-      initializedFromUrlRef.current = true
-      prevServerKeyRef.current = serverKey
-      const sp = new URLSearchParams(window.location.search)
-      const qFile = sp.get("file")
-      const qAlarm = sp.get("alarm_category")
-      const qSearch = sp.get("search")
-      const qExam = sp.get("exam")
-      setSelectedFile(qFile || (isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log"))
-      if (qAlarm) setAlarmCategoryFilter(qAlarm.toUpperCase())
-      if (qSearch) setSearchQuery(qSearch)
-      if (qExam) setExamFilter(qExam)
-      setPage(1)
-      return
-    }
-    if (prevServerKeyRef.current !== serverKey) {
-      prevServerKeyRef.current = serverKey
-      setSelectedFile(isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log")
-      setHostFilter("")
-      setCategoryFilter("")
-      setSeverityFilter("")
-      setAlarmCategoryFilter("")
-      setExamFilter("")
-      setPage(1)
-    }
-  }, [serverId, isMRIServer])
+    if (typeof window === "undefined") return
+    const sp = new URLSearchParams()
+    if (effectiveFile && effectiveFile !== defaultFile) sp.set("file", effectiveFile)
+    if (alarmCategoryFilter) sp.set("alarm_category", alarmCategoryFilter)
+    if (debouncedErmesCode) sp.set("ermes_code", debouncedErmesCode)
+    if (debouncedExam) sp.set("exam", debouncedExam)
+    if (debouncedSearch) sp.set("search", debouncedSearch)
+    if (hostFilter) sp.set("host", hostFilter)
+    if (severityFilter) sp.set("severity", severityFilter)
+    if (categoryFilter) sp.set("category", categoryFilter)
+    if (page > 1) sp.set("page", String(page))
+    if (pageSize !== 50) sp.set("limit", String(pageSize))
+    const qs = sp.toString()
+    const nextUrl = qs ? `${window.location.pathname}?${qs}` : window.location.pathname
+    window.history.replaceState(null, "", nextUrl)
+  }, [
+    effectiveFile,
+    defaultFile,
+    alarmCategoryFilter,
+    debouncedErmesCode,
+    debouncedExam,
+    debouncedSearch,
+    hostFilter,
+    severityFilter,
+    categoryFilter,
+    page,
+    pageSize,
+  ])
 
-  useEffect(() => {
-    setShowRawBlock(false)
-  }, [selectedLog])
-
-  // Cargar lista de archivos GE syslog disponibles (gesys_lx-mr.log, .clg, gesys_ct99.log)
+  // Cargar lista de archivos GE syslog disponibles
   useEffect(() => {
     let active = true
     fetchLogFiles(serverId)
@@ -214,56 +305,99 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     }
   }, [serverId])
 
-  const loadLogs = useCallback(async () => {
-    try {
-      setLoading(true)
-      setError(null)
-      const fileToLoad = selectedFile || (isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log")
-      const res = await fetchLogs({
-        server_id: serverId,
-        file: fileToLoad,
-        category: categoryFilter || undefined,
-        alarm_category: alarmCategoryFilter || undefined,
-        exam: examFilter || undefined,
-        severity: severityFilter || undefined,
-        host: hostFilter || undefined,
-        search: searchQuery || undefined,
-        page,
-        limit: 50,
-      })
-      setLogs(res.data || [])
-      setPagination(res.pagination)
-      setMriStats(res.mri_stats || null)
-      setFileMeta(res.file_meta || null)
-      setAlarmSummary(res.alarm_summary || null)
-      setCurrentLoadedFile(res.current_file || res.server_info?.current_file || fileToLoad)
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Error cargando logs"
-      setError(msg)
-    } finally {
-      setLoading(false)
+  // Petición principal con AbortController para navegación fluida sin race conditions (US-14)
+  useEffect(() => {
+    const controller = new AbortController()
+    let active = true
+
+    const run = async () => {
+      try {
+        const res = await fetchLogs(
+          {
+            server_id: serverId,
+            file: effectiveFile,
+            category: categoryFilter || undefined,
+            alarm_category: alarmCategoryFilter || undefined,
+            ermes_code: debouncedErmesCode || undefined,
+            exam: debouncedExam || undefined,
+            severity: severityFilter || undefined,
+            host: hostFilter || undefined,
+            search: debouncedSearch || undefined,
+            page,
+            limit: pageSize,
+            refresh: forceRefreshNonce > 0 ? true : undefined,
+          },
+          { signal: controller.signal }
+        )
+        if (!active) return
+        setLogs(res.data || [])
+        setPagination(res.pagination)
+        setMriStats(res.mri_stats || null)
+        setFileMeta(res.file_meta || null)
+        setAlarmSummary(res.alarm_summary || null)
+        setCurrentLoadedFile(res.current_file || res.server_info?.current_file || effectiveFile)
+        setError(null)
+        setHasLoadedOnce(true)
+        setLoadedRequestKey(requestKey)
+      } catch (err: unknown) {
+        if (!active) return
+        if (err instanceof DOMException && err.name === "AbortError") return
+        const msg = err instanceof Error ? err.message : "Error cargando logs"
+        setError(msg)
+        setHasLoadedOnce(true)
+        setLoadedRequestKey(requestKey)
+      }
+    }
+
+    void run()
+    return () => {
+      active = false
+      controller.abort()
     }
   }, [
+    requestKey,
     serverId,
-    selectedFile,
-    isMRIServer,
+    effectiveFile,
     categoryFilter,
     alarmCategoryFilter,
-    examFilter,
+    debouncedErmesCode,
+    debouncedExam,
     severityFilter,
     hostFilter,
-    searchQuery,
+    debouncedSearch,
     page,
+    pageSize,
+    forceRefreshNonce,
   ])
 
-  useEffect(() => {
-    loadLogs()
-  }, [loadLogs])
+  const handleManualReload = () => {
+    setForceRefreshNonce((n) => n + 1)
+  }
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setPage(1)
-    loadLogs()
+  }
+
+  const clearAllFilters = () => {
+    setCategoryFilter("")
+    setAlarmCategoryFilter("")
+    setErmesCodeFilter("")
+    setExamFilter("")
+    setSeverityFilter("")
+    setHostFilter("")
+    setSearchQuery("")
+    setPage(1)
+  }
+
+  const applyCodeFilter = (code: string) => {
+    setErmesCodeFilter(code)
+    setPage(1)
+  }
+
+  const applyExamFilter = (exam: string) => {
+    setExamFilter(exam)
+    setPage(1)
   }
 
   const toggleCategoryFilter = (cat: string) => {
@@ -402,71 +536,69 @@ export function LogsViewer({ serverId, onAutoFillATREC }: LogsViewerProps) {
     return match ? `${match.label} (${key})` : key || "Desconocido"
   }
 
-  const handleCopyJson = () => {
-    if (!selectedLog) return
-    navigator.clipboard.writeText(JSON.stringify(selectedLog, null, 2))
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
-  }
-
-  const handleCreateATRECFromLog = () => {
-    if (!selectedLog) return
-    const subId = getSubsystemIdFromHost(selectedLog.host, selectedLog.process)
-    const errCode = selectedLog.ermes_code || ""
+  const handleCreateATRECFromEvent = (target: TraceableEvent) => {
+    if (!onAutoFillATREC) return
+    const subId = getSubsystemIdFromHost(target.host, target.process)
+    const errCode = target.ermes_code || ""
+    const sevCode = target.severity_code ?? 0
 
     let mappedSeverity: "WARNING" | "MAJOR" | "CRITICAL" = "WARNING"
     if (
-      selectedLog.alarm_category === "CRITICAL" ||
-      selectedLog.severity_code >= 3 ||
-      selectedLog.severity?.includes("Fatal") ||
-      selectedLog.severity?.includes("Hard")
+      target.alarm_category === "CRITICAL" ||
+      sevCode >= 3 ||
+      target.severity?.includes("Fatal") ||
+      target.severity?.includes("Hard")
     ) {
       mappedSeverity = "CRITICAL"
     } else if (
-      selectedLog.alarm_category === "MAJOR" ||
-      selectedLog.alarm_category === "MINOR" ||
-      selectedLog.severity_code === 2 ||
-      selectedLog.severity?.includes("Soft")
+      target.alarm_category === "MAJOR" ||
+      target.alarm_category === "MINOR" ||
+      sevCode === 2 ||
+      target.severity?.includes("Soft")
     ) {
       mappedSeverity = "MAJOR"
     }
 
     const extraContext = [
-      selectedLog.alarm_category
-        ? `Categoría MITF: ${selectedLog.alarm_category_label || selectedLog.alarm_category} (${selectedLog.alarm_rule_reason || "Regla determinista"})`
+      target.alarm_category
+        ? `Categoría MITF: ${target.alarm_category_label || target.alarm_category} (${
+            target.alarm_rule_reason || "Regla determinista"
+          })`
         : "",
-      selectedLog.exam_series_scan ? `Examen/Serie/Scan: ${selectedLog.exam_series_scan}` : "",
-      selectedLog.line_start
-        ? `Trazabilidad: ${selectedLog.source_filename || currentLoadedFile} L${selectedLog.line_start}-${selectedLog.line_end} (SHA-256: ${(selectedLog.file_sha256 || fileMeta?.file_sha256 || "").slice(0, 12)})`
+      target.exam_series_scan ? `Examen/Serie/Scan: ${target.exam_series_scan}` : "",
+      target.line_start
+        ? `Trazabilidad: ${target.source_filename || currentLoadedFile} L${target.line_start}-${
+            target.line_end
+          } (SHA-256: ${(target.file_sha256 || fileMeta?.file_sha256 || "").slice(0, 12)})`
         : "",
-      selectedLog.multicoil_channel ? `Canal Multicoil: ${selectedLog.multicoil_channel}` : "",
-      selectedLog.multicoil_current ? `Corriente Bias: ${selectedLog.multicoil_current}` : "",
-      selectedLog.multicoil_mask ? `Máscara de fallo: ${selectedLog.multicoil_mask}` : "",
-      selectedLog.prescan_status ? `Estado Prescan: ${selectedLog.prescan_status}` : "",
+      target.multicoil_channel ? `Canal Multicoil: ${target.multicoil_channel}` : "",
+      target.multicoil_current ? `Corriente Bias: ${target.multicoil_current}` : "",
+      target.multicoil_mask ? `Máscara de fallo: ${target.multicoil_mask}` : "",
+      target.prescan_status ? `Estado Prescan: ${target.prescan_status}` : "",
     ]
       .filter(Boolean)
       .join("\n")
 
-    const desc = `[Falla detectada en ${selectedLog.sr_id || "Registro"} • ${currentLoadedFile}] Host/Proceso: ${getHostDisplayName(
-      selectedLog.host,
-      selectedLog.process
+    const desc = `[Falla detectada en ${target.sr_id || "Registro"} • ${currentLoadedFile}] Host/Proceso: ${getHostDisplayName(
+      target.host,
+      target.process
     )}.
-Severidad GE Original: ${selectedLog.exception_class ? `${selectedLog.exception_class} / ` : ""}${selectedLog.original_severity || selectedLog.severity || "Nivel " + selectedLog.severity_code}.
-Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? `\n${extraContext}` : ""}${
-      selectedLog.source_file
-        ? `\nOrigen: ${selectedLog.source_file}${selectedLog.source_line ? `:${selectedLog.source_line}` : ""}`
+Severidad GE Original: ${target.exception_class ? `${target.exception_class} / ` : ""}${
+      target.original_severity || target.severity || "Nivel " + sevCode
+    }.
+Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${extraContext}` : ""}${
+      target.source_file
+        ? `\nOrigen: ${target.source_file}${target.source_line ? `:${target.source_line}` : ""}`
         : ""
-    }${selectedLog.serial_number ? `\nDispositivo/Serial: ${selectedLog.device || ""} - ${selectedLog.serial_number}` : ""}`
+    }${target.serial_number ? `\nDispositivo/Serial: ${target.device || ""} - ${target.serial_number}` : ""}`
 
-    if (onAutoFillATREC) {
-      onAutoFillATREC({
-        subsystem_id: subId,
-        severity: mappedSeverity,
-        error_code: errCode,
-        description: desc,
-        source_log_id: selectedLog.sr_id || undefined,
-      })
-    }
+    onAutoFillATREC({
+      subsystem_id: subId,
+      severity: mappedSeverity,
+      error_code: errCode,
+      description: desc,
+      source_log_id: target.sr_id || undefined,
+    })
   }
 
   // US-03: Badge de 4 categorías de alarma (+ Info) preservando clase/severidad GE original
@@ -501,8 +633,8 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         break
       case "WARNING":
         badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-yellow-950/80 text-yellow-200 border border-yellow-500/50 font-mono text-[10px] font-semibold">
-            <AlertCircle className="w-3 h-3 text-yellow-400" /> WARNING
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-950/85 text-sky-200 border border-sky-400/55 font-mono text-[10px] font-semibold">
+            <AlertCircle className="w-3 h-3 text-yellow-300" /> ADVERTENCIA
           </span>
         )
         break
@@ -514,7 +646,6 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         )
         break
       default: {
-        // Fallback legado si un endpoint antiguo no trajo alarm_category
         if (log.severity_code >= 3 || log.severity?.includes("Fatal") || log.severity?.includes("Hard")) {
           badgeEl = (
             <Badge variant="destructive" className="gap-1 font-mono text-[10px]">
@@ -549,20 +680,26 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
     )
   }
 
-  // US-02: Pills inline con contexto clínico y evidencia técnica extraída
+  // US-02 / US-14: Pills inline clicables con contexto clínico y evidencia técnica extraída
   const renderCTClinicalPills = (log: LogEntry) => {
     const pills: React.ReactNode[] = []
 
     if (log.exam_series_scan || log.exam_number) {
+      const targetExam = log.exam_series_scan || log.exam_number || ""
       pills.push(
-        <span
+        <button
           key="exam"
-          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-500/40 text-[10px] font-mono font-semibold mr-1.5"
-          title={log.scan_type ? `Tipo: ${log.scan_type}` : "Examen/Serie/Scan"}
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation()
+            applyExamFilter(targetExam)
+          }}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-950/80 hover:bg-cyan-900/90 text-cyan-300 border border-cyan-500/40 hover:border-cyan-400 text-[10px] font-mono font-semibold mr-1.5 transition-colors"
+          title={`Filtrar por estudio ${targetExam}${log.scan_type ? ` (${log.scan_type})` : ""}`}
         >
           <Stethoscope className="w-2.5 h-2.5" />
           {log.exam_series_scan || `Exam ${log.exam_number}`}
-        </span>
+        </button>
       )
     }
 
@@ -652,24 +789,31 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
 
   const isMRIView = isMRIServer || Boolean(mriStats) || currentLoadedFile.includes("gesys_lx-mr")
   const hasAnyActiveFilter = Boolean(
-    categoryFilter || alarmCategoryFilter || examFilter || severityFilter || hostFilter || searchQuery
+    categoryFilter ||
+      alarmCategoryFilter ||
+      ermesCodeFilter ||
+      examFilter ||
+      severityFilter ||
+      hostFilter ||
+      searchQuery
   )
 
-  const hasClinicalEvidence = (log: LogEntry) =>
-    Boolean(
-      log.exam_series_scan ||
-        log.exam_number ||
-        log.scan_type ||
-        log.protocol ||
-        log.channel ||
-        log.scan_seq_id ||
-        log.motor_position !== undefined ||
-        log.encoder_position !== undefined ||
-        log.target_position !== undefined ||
-        log.requested_bytes !== undefined ||
-        log.requested_images !== undefined ||
-        log.completed_images !== undefined
-    )
+  // Rango exacto mostrado en la página actual
+  const rangeStart =
+    pagination.total_records === 0 ? 0 : (pagination.current_page - 1) * pagination.limit + 1
+  const rangeEnd = Math.min(
+    pagination.total_records,
+    pagination.current_page * pagination.limit
+  )
+
+  const handlePageJumpSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    const target = parseInt(pageJumpInput, 10)
+    if (Number.isFinite(target) && target >= 1 && target <= pagination.total_pages) {
+      setPage(target)
+      setPageJumpInput("")
+    }
+  }
 
   return (
     <div className="space-y-5">
@@ -690,12 +834,12 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
             )}
             {isMRIView
               ? "Visor de Logs del Resonador GE (gesys_lx-mr.log)"
-              : "Visor Forense de Eventos y Alarmas GE CT99"}
+              : "Visor Forense de Registros & Trazabilidad GE CT99"}
           </h2>
           <p className="text-sm text-slate-400 mt-1">
             {isMRIView
               ? "Análisis de eventos Ermes MRI: Fallos de bias de multicoil (open circuit), controladores de prescan, interlocks de camilla y contadores de adquisición"
-              : "Trazabilidad SHA-256 por evento, extracción de contexto clínico (Exam/Series/Scan) y clasificación en 4 categorías de alarma (Crítica, Mayor, Menor, Warning)"}
+              : "Filtros en vivo por categoría de alarma, código Ermes y estudio (US-14), con explorador de trazabilidad forense línea por línea SR..EN (US-13)"}
           </p>
           {mriStats?.last_software_version && (
             <div className="flex flex-wrap items-center gap-2 mt-2 font-mono text-[11px] text-slate-400">
@@ -714,9 +858,9 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
           <div className="flex items-center gap-2 bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1">
             <FolderOpen className={`w-4 h-4 ${isMRIView ? "text-purple-400" : "text-blue-400"}`} />
             <select
-              value={selectedFile}
+              value={effectiveFile}
               onChange={(e) => {
-                setSelectedFile(e.target.value)
+                setSelectedFileOverride(e.target.value)
                 setPage(1)
               }}
               className="bg-transparent text-xs font-mono text-slate-200 focus:outline-none py-1 pr-2"
@@ -732,7 +876,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                 </option>
               )}
               {availableFiles
-                .filter((f) => f.name !== (isMRIServer ? "gesys_lx-mr.log" : "gesys_ct99.log"))
+                .filter((f) => f.name !== defaultFile)
                 .map((f) => (
                   <option key={f.full_path} value={f.name} className="bg-slate-900">
                     {f.name} ({f.size})
@@ -750,8 +894,15 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
               Resumen Ejecutivo
             </Link>
           )}
-          <Button variant="outline" size="sm" onClick={loadLogs} disabled={loading} className="gap-1.5">
-            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleManualReload}
+            disabled={loading || isRefreshing}
+            title="Recargar archivo fresco desde el servidor SSH (invalida caché de 30s)"
+            className="gap-1.5"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading || isRefreshing ? "animate-spin" : ""}`} />
             Recargar
           </Button>
         </div>
@@ -814,7 +965,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         </div>
       )}
 
-      {/* US-11: Panel de Indicadores y Gráfico de Distribución por Categoría (Filtros interactivos en 1 clic) */}
+      {/* US-11: Panel de Indicadores y Gráfico de Distribución por Categoría */}
       {!mriStats && alarmSummary && (
         <AlarmCategoryKPIPanel
           alarmSummary={alarmSummary}
@@ -826,7 +977,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         />
       )}
 
-      {/* KPIs de Diagnóstico Rápido MRI (Filtros interactivos en 1 clic) */}
+      {/* KPIs de Diagnóstico Rápido MRI */}
       {mriStats && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <button
@@ -917,29 +1068,50 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
         </div>
       )}
 
-      {/* Barra de Filtros y Búsqueda */}
+      {/* US-14: Barra Avanzada de Filtros (Categoría, Código Ermes, Estudio, Subsistema, Texto) */}
       <Card className="border-slate-800 bg-slate-900/60 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <Filter className="w-3.5 h-3.5 text-cyan-400" />
+            Filtros en vivo (US-14)
+          </span>
+          <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
+            {isRefreshing && (
+              <span className="inline-flex items-center gap-1.5 text-cyan-300">
+                <RefreshCw className="w-3 h-3 animate-spin" />
+                Actualizando resultados...
+              </span>
+            )}
+            <span>
+              Coincidencias:{" "}
+              <strong className="text-slate-100">{pagination.total_records.toLocaleString()}</strong>
+            </span>
+          </div>
+        </div>
+
         <form
           onSubmit={handleSearchSubmit}
           className={`grid grid-cols-1 sm:grid-cols-2 ${
-            isMRIView ? "lg:grid-cols-4" : "lg:grid-cols-5"
-          } gap-3`}
+            isMRIView ? "lg:grid-cols-5" : "lg:grid-cols-6"
+          } gap-2.5`}
         >
+          {/* 1. Filtro dedicado por Código de Evento Ermes (US-14) */}
           <div className="relative">
-            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <Hash className="absolute left-3 top-2.5 h-4 w-4 text-amber-400/80" />
             <Input
               type="text"
-              placeholder={
-                isMRIView
-                  ? "Buscar Multicoil, Prescan, Ermes #..."
-                  : "Buscar mensaje, Ermes # o SR ID..."
-              }
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="pl-9 bg-slate-950/60"
+              placeholder="Código Ermes (ej. 260134640, 260134642)"
+              value={ermesCodeFilter}
+              onChange={(e) => {
+                setErmesCodeFilter(e.target.value)
+                setPage(1)
+              }}
+              aria-label="Filtrar por código de evento Ermes"
+              className="pl-9 bg-slate-950/60 font-mono text-xs"
             />
           </div>
 
+          {/* 2. Filtro por Categoría de Alarma (CT) o Severidad (MRI) */}
           {!isMRIView ? (
             <>
               <div>
@@ -949,26 +1121,32 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                     setAlarmCategoryFilter(e.target.value)
                     setPage(1)
                   }}
-                  className="bg-slate-950/60"
+                  aria-label="Filtrar por categoría de alarma"
+                  className="bg-slate-950/60 text-xs"
                 >
-                  <option value="">Todas las Categorías (US-03)</option>
-                  <option value="ALARMS">Todas las Alarmas (Sin Info)</option>
+                  <option value="">Todas las Categorías</option>
+                  <option value="ALARMS">Solo Alarmas (Sin Info)</option>
                   <option value="CRITICAL">Crítica</option>
                   <option value="MAJOR">Mayor</option>
                   <option value="MINOR">Menor</option>
-                  <option value="WARNING">Warning</option>
+                  <option value="WARNING">Advertencia (Warning)</option>
                   <option value="INFO">Info Operativo</option>
                 </Select>
               </div>
 
+              {/* 3. Filtro por Identificador de Estudio (Exam/Series/Scan/Protocolo) */}
               <div className="relative">
-                <Stethoscope className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+                <Stethoscope className="absolute left-3 top-2.5 h-4 w-4 text-cyan-400/80" />
                 <Input
                   type="text"
-                  placeholder="Examen / Serie / Scan (ej. 34865/1/1)"
+                  placeholder="Estudio / Exam/Serie/Scan (ej. 34865/1/1)"
                   value={examFilter}
-                  onChange={(e) => setExamFilter(e.target.value)}
-                  className="pl-9 bg-slate-950/60"
+                  onChange={(e) => {
+                    setExamFilter(e.target.value)
+                    setPage(1)
+                  }}
+                  aria-label="Filtrar por identificador de estudio"
+                  className="pl-9 bg-slate-950/60 font-mono text-xs"
                 />
               </div>
             </>
@@ -980,7 +1158,8 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                   setSeverityFilter(e.target.value)
                   setPage(1)
                 }}
-                className="bg-slate-950/60"
+                aria-label="Filtrar por severidad"
+                className="bg-slate-950/60 text-xs"
               >
                 <option value="">Todas las Severidades</option>
                 <option value="3">Nivel 3 (Crítico / Pri/Hard)</option>
@@ -990,6 +1169,27 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
             </div>
           )}
 
+          {/* 4. Búsqueda libre de texto */}
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+            <Input
+              type="text"
+              placeholder={
+                isMRIView
+                  ? "Buscar Multicoil, Prescan, SR ID..."
+                  : "Texto libre, archivo .cxx o SR ID..."
+              }
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                setPage(1)
+              }}
+              aria-label="Búsqueda libre en registros"
+              className="pl-9 bg-slate-950/60 text-xs"
+            />
+          </div>
+
+          {/* 5. Subsistema / Proceso */}
           <div>
             <Select
               value={hostFilter}
@@ -997,9 +1197,10 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                 setHostFilter(e.target.value)
                 setPage(1)
               }}
-              className="bg-slate-950/60"
+              aria-label="Filtrar por subsistema o proceso"
+              className="bg-slate-950/60 text-xs"
             >
-              <option value="">Todos los Subsistemas / Procesos</option>
+              <option value="">Todos los Subsistemas</option>
               {isMRIView ? (
                 <>
                   <option value="NSP">NSP (DCB / Multicoil RF)</option>
@@ -1031,25 +1232,32 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
             </Select>
           </div>
 
+          {/* 6. Tamaño de página + Limpiar */}
           <div className="flex items-center gap-2">
-            <Button type="submit" variant="default" size="sm" className="w-full">
-              Aplicar Filtros
-            </Button>
+            <Select
+              value={String(pageSize)}
+              onChange={(e) => {
+                setPageSize(Number(e.target.value))
+                setPage(1)
+              }}
+              aria-label="Registros por página"
+              className="bg-slate-950/60 font-mono text-xs"
+            >
+              {PAGE_SIZE_OPTIONS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz} / pág
+                </option>
+              ))}
+            </Select>
+
             {hasAnyActiveFilter && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => {
-                  setCategoryFilter("")
-                  setAlarmCategoryFilter("")
-                  setExamFilter("")
-                  setSeverityFilter("")
-                  setHostFilter("")
-                  setSearchQuery("")
-                  setPage(1)
-                }}
-                title="Limpiar filtros"
+                onClick={clearAllFilters}
+                title="Limpiar todos los filtros activos"
+                className="shrink-0 px-2.5"
               >
                 <X className="w-4 h-4" />
               </Button>
@@ -1057,35 +1265,115 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
           </div>
         </form>
 
-        {(categoryFilter || alarmCategoryFilter || examFilter) && (
-          <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-cyan-300">
-            <span className="text-slate-400">Filtros activos:</span>
+        {/* Chips individuales de filtros activos (borrado rápido en 1 clic) */}
+        {hasAnyActiveFilter && (
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono pt-1">
+            <span className="text-slate-500 text-[11px]">Filtros activos:</span>
+
             {alarmCategoryFilter && (
-              <span className="px-2 py-0.5 rounded bg-blue-950 border border-blue-500/40">
-                Categoría: {alarmCategoryFilter}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setAlarmCategoryFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-950/90 text-blue-200 border border-blue-500/50 hover:border-blue-300"
+              >
+                Categoría: {ALARM_CATEGORY_LABELS[alarmCategoryFilter] || alarmCategoryFilter}
+                <X className="w-3 h-3" />
+              </button>
             )}
+
+            {ermesCodeFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setErmesCodeFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-950/90 text-amber-200 border border-amber-500/50 hover:border-amber-300"
+              >
+                Ermes: {ermesCodeFilter}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
             {examFilter && (
-              <span className="px-2 py-0.5 rounded bg-cyan-950 border border-cyan-500/40">
-                Examen: {examFilter}
-              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setExamFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-950/90 text-cyan-200 border border-cyan-500/50 hover:border-cyan-300"
+              >
+                Estudio: {examFilter}
+                <X className="w-3 h-3" />
+              </button>
             )}
+
+            {hostFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setHostFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-950/90 text-indigo-200 border border-indigo-500/50 hover:border-indigo-300"
+              >
+                Subsistema: {hostFilter}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
+            {severityFilter && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSeverityFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600"
+              >
+                Severidad: {severityFilter}
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 text-slate-200 border border-slate-600"
+              >
+                Texto: &ldquo;{searchQuery}&rdquo;
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
             {categoryFilter && (
-              <span className="px-2 py-0.5 rounded bg-purple-950 border border-purple-500/40">
+              <button
+                type="button"
+                onClick={() => {
+                  setCategoryFilter("")
+                  setPage(1)
+                }}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-purple-950/90 text-purple-200 border border-purple-500/50"
+              >
                 MRI: {categoryFilter}
-              </span>
+                <X className="w-3 h-3" />
+              </button>
             )}
+
             <button
               type="button"
-              onClick={() => {
-                setCategoryFilter("")
-                setAlarmCategoryFilter("")
-                setExamFilter("")
-                setPage(1)
-              }}
-              className="text-slate-400 hover:text-white underline"
+              onClick={clearAllFilters}
+              className="text-[11px] text-slate-400 hover:text-white underline ml-1"
             >
-              Quitar filtros
+              Limpiar todos
             </button>
           </div>
         )}
@@ -1104,15 +1392,27 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
           </span>
         </div>
       ) : error ? (
-        <Card className="border-rose-900 bg-rose-950/20 p-6 text-center text-rose-300">
-          {error}
+        <Card className="border-rose-900 bg-rose-950/20 p-6 text-center text-rose-300 space-y-3">
+          <div>{error}</div>
+          <Button variant="outline" size="sm" onClick={handleManualReload} className="gap-1.5">
+            <RefreshCw className="w-4 h-4" /> Reintentar
+          </Button>
         </Card>
       ) : logs.length === 0 ? (
-        <Card className="border-slate-800 bg-slate-900/40 p-8 text-center text-slate-400">
-          No se encontraron registros de eventos con los filtros aplicados.
+        <Card className="border-slate-800 bg-slate-900/40 p-8 text-center text-slate-400 space-y-3">
+          <p>No se encontraron registros de eventos con los filtros aplicados.</p>
+          {hasAnyActiveFilter && (
+            <Button variant="outline" size="sm" onClick={clearAllFilters}>
+              Quitar filtros activos
+            </Button>
+          )}
         </Card>
       ) : (
-        <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
+        <Card
+          className={`border-slate-800 bg-slate-900/80 overflow-hidden transition-opacity ${
+            isRefreshing ? "opacity-75" : "opacity-100"
+          }`}
+        >
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm text-slate-300">
               <thead className="bg-slate-950/80 text-xs uppercase text-slate-400 border-b border-slate-800 select-none">
@@ -1172,12 +1472,12 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                     className="px-4 py-3 cursor-pointer hover:bg-slate-900/80 hover:text-slate-200 transition-colors group"
                   >
                     <div className="flex items-center gap-1.5">
-                      <span>Contexto Clínico & Mensaje Técnico</span>
+                      <span>Contexto Clínico &amp; Mensaje Técnico</span>
                       {renderSortIndicator("message")}
                     </div>
                   </th>
 
-                  <th className="px-4 py-3 text-right">Acción</th>
+                  <th className="px-4 py-3 text-right">Trazabilidad</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 font-mono text-xs">
@@ -1189,7 +1489,7 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                   return (
                     <tr
                       key={log.sr_id ? `${log.sr_id}-${log.epoch ?? idx}-${idx}` : idx}
-                      onClick={() => setSelectedLog(log)}
+                      onClick={() => setSelectedLogIndex(idx)}
                       className="hover:bg-slate-800/50 cursor-pointer transition-colors"
                     >
                       <td className="px-4 py-2.5 whitespace-nowrap">
@@ -1217,8 +1517,22 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                       >
                         {displayName}
                       </td>
-                      <td className="px-4 py-2.5 text-amber-300 font-bold whitespace-nowrap">
-                        {log.ermes_code || "-"}
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        {log.ermes_code ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              applyCodeFilter(log.ermes_code)
+                            }}
+                            title={`Filtrar por código Ermes ${log.ermes_code}`}
+                            className="px-1.5 py-0.5 rounded bg-amber-950/60 hover:bg-amber-900/70 text-amber-300 border border-amber-800/50 hover:border-amber-500/70 font-bold transition-colors"
+                          >
+                            {log.ermes_code}
+                          </button>
+                        ) : (
+                          <span className="text-slate-500">-</span>
+                        )}
                       </td>
                       <td className="px-4 py-2.5 text-slate-300 max-w-md truncate font-sans text-xs">
                         {renderMRICategoryBadge(log)}
@@ -1231,11 +1545,11 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
                           size="sm"
                           onClick={(e) => {
                             e.stopPropagation()
-                            setSelectedLog(log)
+                            setSelectedLogIndex(idx)
                           }}
-                          className="h-7 px-2 text-xs text-blue-400 hover:text-blue-300"
+                          className="h-7 px-2 text-xs text-cyan-400 hover:text-cyan-300"
                         >
-                          <Eye className="w-3.5 h-3.5 mr-1" /> Ver
+                          <Eye className="w-3.5 h-3.5 mr-1" /> Trazar
                         </Button>
                       </td>
                     </tr>
@@ -1245,367 +1559,115 @@ Mensaje: ${selectedLog.message || "Sin descripción adicional"}${extraContext ? 
             </table>
           </div>
 
-          {/* Paginación */}
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 p-4 bg-slate-950/60 border-t border-slate-800 text-xs text-slate-400">
-            <div>
-              Mostrando página <strong>{pagination.current_page}</strong> de{" "}
-              <strong>{pagination.total_pages}</strong> ({pagination.total_records.toLocaleString()}{" "}
-              registros totales)
+          {/* US-14: Barra de Paginación Fluida con Salto Directo y Primera/Última Página */}
+          <div className="flex flex-col md:flex-row items-center justify-between gap-3 p-4 bg-slate-950/60 border-t border-slate-800 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-2 font-mono">
+              <span>
+                Mostrando{" "}
+                <strong className="text-slate-200">
+                  {rangeStart.toLocaleString()}–{rangeEnd.toLocaleString()}
+                </strong>{" "}
+                de <strong className="text-slate-100">{pagination.total_records.toLocaleString()}</strong>{" "}
+                registros
+              </span>
+              <span className="text-slate-600">•</span>
+              <span>
+                Pág. <strong className="text-cyan-300">{pagination.current_page}</strong> /{" "}
+                <strong>{pagination.total_pages.toLocaleString()}</strong>
+              </span>
               {sortField && (
-                <span className="ml-2 text-blue-400 font-mono text-[11px] inline-flex items-center gap-1">
-                  (Ordenado por {sortField}{" "}
+                <span className="text-blue-400 text-[11px] inline-flex items-center gap-1">
+                  (Orden: {sortField}{" "}
                   {sortOrder === "asc" ? (
-                    <>
-                      <ChevronUp className="w-3 h-3 inline" /> Asc
-                    </>
+                    <ChevronUp className="w-3 h-3 inline" />
                   ) : (
-                    <>
-                      <ChevronDown className="w-3 h-3 inline" /> Desc
-                    </>
+                    <ChevronDown className="w-3 h-3 inline" />
                   )}
                   )
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2">
+
+            <div className="flex flex-wrap items-center gap-1.5">
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!pagination.has_prev || loading}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="gap-1 h-8"
+                disabled={pagination.current_page <= 1 || isRefreshing}
+                onClick={() => setPage(1)}
+                title="Primera página"
+                className="h-8 px-2"
               >
-                <ChevronLeft className="w-4 h-4" /> Anterior
+                <ChevronsLeft className="w-4 h-4" />
               </Button>
               <Button
                 variant="outline"
                 size="sm"
-                disabled={!pagination.has_next || loading}
-                onClick={() => setPage((p) => p + 1)}
-                className="gap-1 h-8"
+                disabled={!pagination.has_prev || isRefreshing}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="gap-1 h-8 px-2.5"
+              >
+                <ChevronLeft className="w-4 h-4" /> Anterior
+              </Button>
+
+              {pagination.total_pages > 1 && (
+                <form onSubmit={handlePageJumpSubmit} className="flex items-center gap-1 mx-1">
+                  <Input
+                    type="number"
+                    min={1}
+                    max={pagination.total_pages}
+                    placeholder={String(pagination.current_page)}
+                    value={pageJumpInput}
+                    onChange={(e) => setPageJumpInput(e.target.value)}
+                    aria-label="Ir a página"
+                    className="w-16 h-8 text-center font-mono text-xs bg-slate-900 px-1.5"
+                  />
+                  <Button type="submit" variant="secondary" size="sm" className="h-8 px-2 text-xs">
+                    Ir
+                  </Button>
+                </form>
+              )}
+
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!pagination.has_next || isRefreshing}
+                onClick={() => setPage((p) => Math.min(pagination.total_pages, p + 1))}
+                className="gap-1 h-8 px-2.5"
               >
                 Siguiente <ChevronRight className="w-4 h-4" />
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pagination.current_page >= pagination.total_pages || isRefreshing}
+                onClick={() => setPage(pagination.total_pages)}
+                title="Última página"
+                className="h-8 px-2"
+              >
+                <ChevronsRight className="w-4 h-4" />
               </Button>
             </div>
           </div>
         </Card>
       )}
 
-      {/* Modal de Detalle Forense del Log (US-01, US-02, US-03) */}
-      <Dialog
-        open={!!selectedLog}
-        onClose={() => setSelectedLog(null)}
+      {/* US-13: Explorador de Trazabilidad Forense con navegación Anterior/Siguiente sobre la vista actual */}
+      <TraceabilityExplorerModal
+        open={selectedLogIndex !== null && sortedLogs.length > 0}
+        onClose={() => setSelectedLogIndex(null)}
         title={
-          selectedLog?.sr_id ||
-          (isMRIView ? "Detalle de Evento GE MRI" : "Detalle Forense de Evento GE CT99")
+          selectedLogIndex !== null && sortedLogs[selectedLogIndex]
+            ? `${sortedLogs[selectedLogIndex].sr_id || "Evento"} — Explorador de Trazabilidad`
+            : "Explorador de Trazabilidad"
         }
-        description={`Código Ermes: ${selectedLog?.ermes_code || "N/A"} • Archivo: ${
-          selectedLog?.source_filename || currentLoadedFile
-        }`}
-      >
-        {selectedLog && (
-          <div className="space-y-4">
-            {/* US-03: Clasificación de Alarma y Severidad GE Original */}
-            <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-slate-400">Categoría de Alarma (US-03):</span>
-                {renderAlarmCategoryBadge(selectedLog, false)}
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-400 pt-1.5 border-t border-slate-800/80">
-                <span>
-                  GE Original:{" "}
-                  <strong className="text-slate-200">
-                    {selectedLog.exception_class ? `${selectedLog.exception_class} / ` : ""}
-                    {selectedLog.original_severity || selectedLog.severity} (cod{" "}
-                    {selectedLog.severity_code})
-                  </strong>
-                </span>
-                {selectedLog.alarm_rule_reason && (
-                  <span className="text-cyan-300">{selectedLog.alarm_rule_reason}</span>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
-                <span className="text-slate-500 block mb-1">Fecha / Hora (TZ sin confirmar)</span>
-                <span className="font-mono text-slate-200 block">
-                  {selectedLog.timestamp || selectedLog.timestamp_formatted || selectedLog.date}
-                </span>
-                {selectedLog.timestamp_raw && (
-                  <span className="font-mono text-[10px] text-slate-500 block mt-0.5">
-                    Raw: {selectedLog.timestamp_raw}
-                  </span>
-                )}
-              </div>
-              <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80">
-                <span className="text-slate-500 block mb-1">Subsistema / Proceso</span>
-                <span className="font-medium text-blue-300 block">
-                  {getHostDisplayName(selectedLog.host, selectedLog.process)}
-                </span>
-                {selectedLog.system_function && (
-                  <span className="font-mono text-[10px] text-slate-400 block mt-0.5">
-                    Función: {selectedLog.system_function}
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* US-02: Panel de Contexto Clínico y Evidencia Técnica */}
-            {hasClinicalEvidence(selectedLog) && (
-              <div className="bg-cyan-950/25 border border-cyan-700/40 rounded-lg p-3 space-y-2 text-xs font-mono">
-                <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-bold flex items-center gap-1.5">
-                  <Stethoscope className="w-3.5 h-3.5" />
-                  Contexto Clínico y Evidencia Técnica (US-02)
-                </div>
-                <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-                  {(selectedLog.exam_series_scan || selectedLog.exam_number) && (
-                    <div>
-                      <span className="text-slate-400">Exam/Serie/Scan: </span>
-                      <span className="text-cyan-200 font-semibold">
-                        {selectedLog.exam_series_scan || selectedLog.exam_number}
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.scan_type && (
-                    <div>
-                      <span className="text-slate-400">Scan Type: </span>
-                      <span className="text-slate-200">{selectedLog.scan_type}</span>
-                    </div>
-                  )}
-                  {selectedLog.protocol && (
-                    <div>
-                      <span className="text-slate-400">Protocolo: </span>
-                      <span className="text-slate-200">{selectedLog.protocol}</span>
-                    </div>
-                  )}
-                  {selectedLog.scan_seq_id && (
-                    <div>
-                      <span className="text-slate-400">Scan Seq ID: </span>
-                      <span className="text-slate-200">{selectedLog.scan_seq_id}</span>
-                    </div>
-                  )}
-                  {selectedLog.channel && (
-                    <div>
-                      <span className="text-slate-400">Canal (Embrague/Línea): </span>
-                      <span className="text-amber-300 font-semibold">Canal {selectedLog.channel}</span>
-                    </div>
-                  )}
-                  {selectedLog.motor_position !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Posición Motor: </span>
-                      <span className="text-orange-300 font-semibold">
-                        {selectedLog.motor_position}
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.encoder_position !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Posición Encoder: </span>
-                      <span className="text-orange-300 font-semibold">
-                        {selectedLog.encoder_position}
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.target_position !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Objetivo (Target): </span>
-                      <span className="text-cyan-300 font-semibold">
-                        {selectedLog.target_position}
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.requested_bytes !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Bytes Solicitados: </span>
-                      <span className="text-rose-300 font-semibold">
-                        {selectedLog.requested_bytes.toLocaleString()} B
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.requested_images !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Reserva Imágenes: </span>
-                      <span className="text-rose-300 font-semibold">
-                        {selectedLog.allocated_images ?? 0} asignadas / {selectedLog.requested_images}{" "}
-                        solicitadas
-                      </span>
-                    </div>
-                  )}
-                  {selectedLog.completed_images !== undefined && (
-                    <div>
-                      <span className="text-slate-400">Imágenes Completadas: </span>
-                      <span className="text-emerald-300 font-semibold">
-                        {selectedLog.completed_images} ({selectedLog.scan_mode || "Estudio"})
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Panel Enriquecido de Diagnóstico MRI */}
-            {(selectedLog.multicoil_channel ||
-              selectedLog.prescan_status ||
-              selectedLog.successful_scans !== undefined) && (
-              <div className="bg-purple-950/30 border border-purple-700/40 rounded-lg p-3 space-y-2 text-xs font-mono">
-                <div className="text-[10px] uppercase tracking-wider text-purple-300 font-bold">
-                  Telemetría Extraída (MRI Ermes Parser)
-                </div>
-                {selectedLog.multicoil_channel && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Canal Afectado:</span>
-                    <span className="text-rose-300 font-semibold">
-                      {selectedLog.multicoil_channel}
-                    </span>
-                  </div>
-                )}
-                {selectedLog.multicoil_current && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Corriente Bias:</span>
-                    <span className="text-rose-300 font-semibold">
-                      {selectedLog.multicoil_current}
-                    </span>
-                  </div>
-                )}
-                {selectedLog.multicoil_mask && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Máscara de Fallo:</span>
-                    <span className="text-amber-300">{selectedLog.multicoil_mask}</span>
-                  </div>
-                )}
-                {selectedLog.prescan_status && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Estado Prescan:</span>
-                    <span className="text-amber-300 font-semibold">
-                      {selectedLog.prescan_status}
-                    </span>
-                  </div>
-                )}
-                {selectedLog.successful_scans !== undefined && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-400">Adquisiciones Reportadas:</span>
-                    <span className="text-cyan-300 font-semibold">
-                      {selectedLog.successful_scans} exitosos / {selectedLog.failed_scans ?? 0}{" "}
-                      fallidos
-                    </span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                Mensaje Completo de Diagnóstico
-              </label>
-              <div className="bg-slate-950 p-3 rounded-lg border border-slate-800 font-mono text-xs text-slate-200 whitespace-pre-wrap max-h-40 overflow-y-auto">
-                {selectedLog.message || "Sin mensaje técnico disponible"}
-              </div>
-            </div>
-
-            {/* US-01: Trazabilidad Forense al Archivo Fuente */}
-            <div className="bg-slate-950/60 p-3 rounded-lg border border-slate-800/80 space-y-1.5 text-[11px] font-mono text-slate-400">
-              <div className="text-[10px] uppercase tracking-wider text-slate-300 font-bold flex items-center justify-between">
-                <span className="flex items-center gap-1.5">
-                  <Fingerprint className="w-3.5 h-3.5 text-cyan-400" />
-                  Trazabilidad Forense (US-01)
-                </span>
-                {selectedLog.raw_block && (
-                  <button
-                    type="button"
-                    onClick={() => setShowRawBlock((v) => !v)}
-                    className="inline-flex items-center gap-1 text-cyan-400 hover:text-cyan-300 font-normal normal-case"
-                  >
-                    <Code2 className="w-3 h-3" />
-                    {showRawBlock ? "Ocultar bloque SR..EN" : "Ver bloque original SR..EN"}
-                  </button>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
-                <div>
-                  <span className="text-slate-500">Archivo:</span>{" "}
-                  {selectedLog.source_filename || currentLoadedFile}
-                </div>
-                {selectedLog.line_start ? (
-                  <div>
-                    <span className="text-slate-500">Posición:</span> Líneas{" "}
-                    {selectedLog.line_start}–{selectedLog.line_end} (offset{" "}
-                    {selectedLog.byte_offset ?? 0} B, {selectedLog.byte_length ?? 0} B)
-                  </div>
-                ) : null}
-                <div>
-                  <span className="text-slate-500">Epoch / Seq:</span> {selectedLog.epoch ?? "N/A"}{" "}
-                  {selectedLog.event_seq ? `(seq ${selectedLog.event_seq})` : ""}
-                </div>
-                {selectedLog.source_file && (
-                  <div>
-                    <span className="text-slate-500">Código Fuente GE:</span>{" "}
-                    {selectedLog.source_file}
-                    {selectedLog.source_line ? `:${selectedLog.source_line}` : ""}
-                  </div>
-                )}
-                {(selectedLog.file_sha256 || fileMeta?.file_sha256) && (
-                  <div className="sm:col-span-2 truncate" title={selectedLog.file_sha256 || fileMeta?.file_sha256}>
-                    <span className="text-slate-500">SHA-256:</span>{" "}
-                    {selectedLog.file_sha256 || fileMeta?.file_sha256}
-                  </div>
-                )}
-                {selectedLog.serial_number && (
-                  <div className="sm:col-span-2">
-                    <span className="text-slate-500">Serie / Dev:</span> {selectedLog.device} (S/N:{" "}
-                    {selectedLog.serial_number})
-                  </div>
-                )}
-              </div>
-
-              {showRawBlock && selectedLog.raw_block && (
-                <pre className="mt-2 p-2.5 rounded bg-black/70 border border-slate-800 text-[10px] text-slate-300 overflow-x-auto max-h-48 whitespace-pre-wrap">
-                  {selectedLog.raw_block}
-                </pre>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-slate-800">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleCopyJson}
-                className="w-full sm:w-auto gap-1.5 text-xs"
-              >
-                {copied ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                {copied ? "Copiado" : "Copiar JSON"}
-              </Button>
-
-              <div className="flex items-center gap-2 w-full sm:w-auto">
-                {onAutoFillATREC && (
-                  <Button
-                    variant="default"
-                    size="sm"
-                    onClick={handleCreateATRECFromLog}
-                    className="w-full sm:w-auto gap-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white"
-                  >
-                    <Wrench className="w-3.5 h-3.5" />
-                    Auto-completar en ATREC
-                  </Button>
-                )}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => setSelectedLog(null)}
-                  className="w-full sm:w-auto text-xs"
-                >
-                  Cerrar
-                </Button>
-              </div>
-            </div>
-          </div>
-        )}
-      </Dialog>
+        events={sortedLogs}
+        initialIndex={selectedLogIndex ?? 0}
+        fileMeta={fileMeta}
+        fallbackFilename={currentLoadedFile || effectiveFile}
+        onFilterByCode={applyCodeFilter}
+        onFilterByExam={applyExamFilter}
+        onAutoFillATREC={onAutoFillATREC ? handleCreateATRECFromEvent : undefined}
+      />
     </div>
   )
 }

@@ -102,10 +102,10 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
       },
       {
         href: "/logs",
-        label: "Visor de logs",
+        label: "Visor de Logs & Trazabilidad",
         shortLabel: "Logs Ermes",
         icon: FileText,
-        description: "log y filtros Ermes",
+        description: "Filtros por categoría, estudio y código Ermes + trazabilidad SR..EN (US-13/US-14)",
       },
       {
         href: "/telemetry",

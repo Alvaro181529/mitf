@@ -136,3 +136,90 @@ func TestApplyFiltersAndPagination(t *testing.T) {
 		t.Fatalf("Paginación página 2 falló: %+v", meta2)
 	}
 }
+
+func TestUS14_MultiErmesCodeExamStudyAndLimit200(t *testing.T) {
+	req := httptest.NewRequest("GET", "/api/logs?alarm_category=ADVERTENCIA&ermes_code=260134640,260134642&exam=34865/1/1&limit=250", nil)
+	opts := ParseFilterOptions(req)
+
+	if opts.AlarmCategory != "ADVERTENCIA" {
+		t.Errorf("AlarmCategory = %q, want ADVERTENCIA", opts.AlarmCategory)
+	}
+	if opts.ErmesCode != "260134640,260134642" {
+		t.Errorf("ErmesCode = %q, want '260134640,260134642'", opts.ErmesCode)
+	}
+	if opts.Exam != "34865/1/1" {
+		t.Errorf("Exam = %q, want '34865/1/1'", opts.Exam)
+	}
+	if opts.Limit != 200 {
+		t.Errorf("Limit = %d, want capped max 200", opts.Limit)
+	}
+
+	records := []GELogRecord{
+		{
+			SRID:           "SR 1",
+			ErmesCode:      "260134640",
+			AlarmCategory:  AlarmCategoryWarning,
+			ExamSeriesScan: "34800/1/1",
+			ExamNumber:     "34800",
+			Protocol:       "7.6",
+			ScanSeqID:      "SEQ-A1",
+			Message:        "Cradle clutch line forward 2 is disconnected.",
+		},
+		{
+			SRID:           "SR 2",
+			ErmesCode:      "260134642",
+			AlarmCategory:  AlarmCategoryWarning,
+			ExamSeriesScan: "34800/1/2",
+			ExamNumber:     "34800",
+			Protocol:       "7.6",
+			ScanSeqID:      "SEQ-A2",
+			Message:        "Cradle clutch line reverse 2 is disconnected.",
+		},
+		{
+			SRID:           "SR 3",
+			ErmesCode:      "260133189",
+			AlarmCategory:  AlarmCategoryMajor,
+			ExamSeriesScan: "34865/1/1",
+			ExamNumber:     "34865",
+			Protocol:       "5.2",
+			ScanSeqID:      "SEQ-FB9",
+			Message:        "Filter B positioning error",
+		},
+		{
+			SRID:          "SR 4",
+			ErmesCode:     "200109110",
+			AlarmCategory: AlarmCategoryInfo,
+			ExamNumber:    "34965",
+			Protocol:      "9.1",
+			Message:       "End: Prospective Exam: 34965",
+		},
+	}
+
+	// Multi-code Ermes filter (comma separated)
+	res := ApplyFilters(records, FilterOptions{ErmesCode: "260134640, 260134642"})
+	if len(res) != 2 {
+		t.Fatalf("Multi-código Ermes esperaba 2 registros, obtenidos %d", len(res))
+	}
+
+	// Alias ADVERTENCIA -> WARNING
+	res = ApplyFilters(records, FilterOptions{AlarmCategory: "ADVERTENCIA"})
+	if len(res) != 2 {
+		t.Fatalf("AlarmCategory ADVERTENCIA esperaba 2 registros, obtenidos %d", len(res))
+	}
+
+	// Exam filter matching ScanSeqID and Protocol
+	res = ApplyFilters(records, FilterOptions{Exam: "SEQ-FB9"})
+	if len(res) != 1 || res[0].SRID != "SR 3" {
+		t.Fatalf("Filtro exam por ScanSeqID esperaba SR 3, obtenidos %d", len(res))
+	}
+	res = ApplyFilters(records, FilterOptions{Exam: "9.1"})
+	if len(res) != 1 || res[0].SRID != "SR 4" {
+		t.Fatalf("Filtro exam por Protocol esperaba SR 4, obtenidos %d", len(res))
+	}
+
+	// PaginateRecords permite hasta 200 registros por página
+	_, meta := PaginateRecords(records, 1, 200)
+	if meta.Limit != 200 {
+		t.Errorf("PaginateRecords limit esperado=200, obtenido=%d", meta.Limit)
+	}
+}

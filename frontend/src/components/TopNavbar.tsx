@@ -156,8 +156,8 @@ export function TopNavbar() {
     }
     if (pathname?.startsWith("/logs")) {
       return {
-        title: "Visor de Logs Ermes",
-        desc: "Inspección de logs y códigos de evento Ermes",
+        title: "Visor Forense de Registros & Trazabilidad",
+        desc: "Filtros en vivo por categoría, estudio y código Ermes (US-14) con explorador de origen SR..EN (US-13)",
       }
     }
     if (pathname?.startsWith("/telemetry")) {

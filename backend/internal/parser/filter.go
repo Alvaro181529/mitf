@@ -52,8 +52,8 @@ func ParseFilterOptions(r *http.Request) FilterOptions {
 	limit := 20
 	if lStr := q.Get("limit"); lStr != "" {
 		if l, err := strconv.Atoi(lStr); err == nil && l > 0 {
-			if l > 100 {
-				limit = 100
+			if l > 200 {
+				limit = 200
 			} else {
 				limit = l
 			}
@@ -151,7 +151,7 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 					normalizedTarget = AlarmCategoryMajor
 				case "MENOR", "MENORES":
 					normalizedTarget = AlarmCategoryMinor
-				case "WARNINGS", "AVISO", "AVISOS":
+				case "WARNINGS", "AVISO", "AVISOS", "ADVERTENCIA", "ADVERTENCIAS":
 					normalizedTarget = AlarmCategoryWarning
 				}
 				if recCat != normalizedTarget {
@@ -184,17 +184,34 @@ func ApplyFilters(records []GELogRecord, opts FilterOptions) []GELogRecord {
 			}
 		}
 
-		// 5. Filtro por Examen / Serie / Scan (US-02)
+		// 5. Filtro por Examen / Serie / Scan / Protocolo / ScanSeqID (US-02 / US-14)
 		if examLower != "" {
 			if !strings.Contains(strings.ToLower(rec.ExamSeriesScan), examLower) &&
-				!strings.Contains(strings.ToLower(rec.ExamNumber), examLower) {
+				!strings.Contains(strings.ToLower(rec.ExamNumber), examLower) &&
+				!strings.Contains(strings.ToLower(rec.ScanSeqID), examLower) &&
+				!strings.Contains(strings.ToLower(rec.Protocol), examLower) {
 				continue
 			}
 		}
 
-		// 6. Filtro por Código Ermes exacto/contenido
+		// 6. Filtro por Código Ermes (soporta código único o múltiples separados por coma/espacio, US-14)
 		if ermesLower != "" {
-			if !strings.Contains(strings.ToLower(rec.ErmesCode), ermesLower) {
+			codeLower := strings.ToLower(rec.ErmesCode)
+			if strings.ContainsAny(ermesLower, ",; ") {
+				tokens := strings.FieldsFunc(ermesLower, func(r rune) bool {
+					return r == ',' || r == ';' || r == ' '
+				})
+				matchedCode := false
+				for _, tok := range tokens {
+					if tok != "" && strings.Contains(codeLower, tok) {
+						matchedCode = true
+						break
+					}
+				}
+				if !matchedCode {
+					continue
+				}
+			} else if !strings.Contains(codeLower, ermesLower) {
 				continue
 			}
 		}
@@ -240,8 +257,8 @@ func PaginateRecords(records []GELogRecord, page, limit int) ([]GELogRecord, Pag
 	if limit < 1 {
 		limit = 20
 	}
-	if limit > 100 {
-		limit = 100
+	if limit > 200 {
+		limit = 200
 	}
 
 	totalPages := int(math.Ceil(float64(total) / float64(limit)))

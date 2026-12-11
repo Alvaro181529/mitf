@@ -61,7 +61,7 @@ type RawCountsSummary struct {
 	CodeCounts            []RawCodeCountEntry `json:"code_counts"`
 }
 
-// IncidentEventRef conserva la trazabilidad forense de cada evento vinculado a un incidente (US-01..US-08).
+// IncidentEventRef conserva la trazabilidad forense y contexto de estudio de cada evento vinculado (US-01..US-13).
 type IncidentEventRef struct {
 	SRID               string `json:"sr_id"`
 	ErmesCode          string `json:"ermes_code"`
@@ -71,12 +71,33 @@ type IncidentEventRef struct {
 	EventSeq           int    `json:"event_seq"`
 	Host               string `json:"host"`
 	Process            string `json:"process,omitempty"`
+	SystemFunction     string `json:"system_function,omitempty"`
+	SourceFile         string `json:"source_file,omitempty"`
+	SourceFilename     string `json:"source_filename,omitempty"`
+	FileSHA256         string `json:"file_sha256,omitempty"`
 	AlarmCategory      string `json:"alarm_category"`
 	AlarmCategoryLabel string `json:"alarm_category_label"`
+	AlarmRuleReason    string `json:"alarm_rule_reason,omitempty"`
 	ExceptionClass     string `json:"exception_class,omitempty"`
 	OriginalSeverity   string `json:"original_severity,omitempty"`
 	Severity           string `json:"severity"`
+	SeverityCode       int    `json:"severity_code,omitempty"`
 	ExamSeriesScan     string `json:"exam_series_scan,omitempty"`
+	ExamNumber         string `json:"exam_number,omitempty"`
+	ScanType           string `json:"scan_type,omitempty"`
+	ScanMode           string `json:"scan_mode,omitempty"`
+	Protocol           string `json:"protocol,omitempty"`
+	ScanSeqID          string `json:"scan_seq_id,omitempty"`
+	Channel            string `json:"channel,omitempty"`
+	MotorPosition      *int   `json:"motor_position,omitempty"`
+	EncoderPosition    *int   `json:"encoder_position,omitempty"`
+	TargetPosition     *int   `json:"target_position,omitempty"`
+	RequestedBytes     *int64 `json:"requested_bytes,omitempty"`
+	RequestedImages    *int   `json:"requested_images,omitempty"`
+	AllocatedImages    *int   `json:"allocated_images,omitempty"`
+	CompletedImages    *int   `json:"completed_images,omitempty"`
+	Device             string `json:"device,omitempty"`
+	SerialNumber       string `json:"serial_number,omitempty"`
 	LineStart          int    `json:"line_start,omitempty"`
 	LineEnd            int    `json:"line_end,omitempty"`
 	ByteOffset         int64  `json:"byte_offset"`
@@ -365,9 +386,10 @@ func roundPct(part int, total int) float64 {
 func toIncidentEventRef(r parser.GELogRecord) IncidentEventRef {
 	cat := r.AlarmCategory
 	lbl := r.AlarmCategoryLbl
+	reason := r.AlarmRuleReason
 	if cat == "" {
 		tmp := r
-		cat, lbl, _, _ = parser.ClassifyAlarmCategory(&tmp)
+		cat, lbl, _, reason = parser.ClassifyAlarmCategory(&tmp)
 	}
 	return IncidentEventRef{
 		SRID:               r.SRID,
@@ -378,12 +400,33 @@ func toIncidentEventRef(r parser.GELogRecord) IncidentEventRef {
 		EventSeq:           r.EventSeq,
 		Host:               r.Host,
 		Process:            r.Process,
+		SystemFunction:     r.SystemFunction,
+		SourceFile:         r.SourceFile,
+		SourceFilename:     r.SourceFilename,
+		FileSHA256:         r.FileSHA256,
 		AlarmCategory:      cat,
 		AlarmCategoryLabel: lbl,
+		AlarmRuleReason:    reason,
 		ExceptionClass:     r.ExceptionClass,
 		OriginalSeverity:   r.OriginalSeverity,
 		Severity:           r.Severity,
+		SeverityCode:       r.SeverityCode,
 		ExamSeriesScan:     r.ExamSeriesScan,
+		ExamNumber:         r.ExamNumber,
+		ScanType:           r.ScanType,
+		ScanMode:           r.ScanMode,
+		Protocol:           r.Protocol,
+		ScanSeqID:          r.ScanSeqID,
+		Channel:            r.Channel,
+		MotorPosition:      r.MotorPosition,
+		EncoderPosition:    r.EncoderPosition,
+		TargetPosition:     r.TargetPosition,
+		RequestedBytes:     r.RequestedBytes,
+		RequestedImages:    r.RequestedImages,
+		AllocatedImages:    r.AllocatedImages,
+		CompletedImages:    r.CompletedImages,
+		Device:             r.Device,
+		SerialNumber:       r.SerialNumber,
 		LineStart:          r.LineStart,
 		LineEnd:            r.LineEnd,
 		ByteOffset:         r.ByteOffset,

@@ -856,12 +856,33 @@ export interface IncidentEventRef {
   event_seq: number
   host: string
   process?: string
+  system_function?: string
+  source_file?: string
+  source_filename?: string
+  file_sha256?: string
   alarm_category: AlarmCategory
   alarm_category_label: string
+  alarm_rule_reason?: string
   exception_class?: string
   original_severity?: string
   severity: string
+  severity_code?: number
   exam_series_scan?: string
+  exam_number?: string
+  scan_type?: string
+  scan_mode?: string
+  protocol?: string
+  scan_seq_id?: string
+  channel?: string
+  motor_position?: number
+  encoder_position?: number
+  target_position?: number
+  requested_bytes?: number
+  requested_images?: number
+  allocated_images?: number
+  completed_images?: number
+  device?: string
+  serial_number?: string
   line_start?: number
   line_end?: number
   byte_offset: number
