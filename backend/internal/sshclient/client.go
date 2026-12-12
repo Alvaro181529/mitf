@@ -2,6 +2,8 @@ package sshclient
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"io"
@@ -430,11 +432,62 @@ func (c *SSHClient) ReadLogFile(filename string, lines int) (string, error) {
 	return c.ExecuteCommand(cmd)
 }
 
+// executeCommandRaw ejecuta un comando remoto retornando stdout crudo en bytes (ideal para flujos binarios gzip).
+func (c *SSHClient) executeCommandRaw(cmd string) ([]byte, error) {
+	client, err := c.connect()
+	if err != nil {
+		return nil, err
+	}
+	defer client.Close()
+
+	session, err := client.NewSession()
+	if err != nil {
+		return nil, fmt.Errorf("error al abrir sesión SSH: %w", err)
+	}
+	defer session.Close()
+
+	var stdout, stderr bytes.Buffer
+	session.Stdout = &stdout
+	session.Stderr = &stderr
+
+	if err := session.Run(cmd); err != nil {
+		return nil, fmt.Errorf("error ejecutando comando '%s': %s (%w)", cmd, strings.TrimSpace(stderr.String()), err)
+	}
+	return stdout.Bytes(), nil
+}
+
+// GetRemoteFileFingerprint obtiene una huella ligera (mtime:size) del archivo remoto para validar caché sin re-descargar (US-16).
+func (c *SSHClient) GetRemoteFileFingerprint(filename string) (string, error) {
+	targetPath, err := c.sanitizeFilename(filename)
+	if err != nil {
+		return "", err
+	}
+	cmd := fmt.Sprintf(`stat -c '%%Y:%%s' "%s" 2>/dev/null || ls -l "%s" 2>/dev/null`, targetPath, targetPath)
+	out, err := c.ExecuteCommand(cmd)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 // ReadFullLogFile lee el contenido íntegro de un archivo de log remoto sin truncar (US-01: SHA-256 y conteos exactos).
+// Optimización US-16: intenta transferencia comprimida con gzip nivel 1 (reduce ~85-90% el tráfico SSH)
+// y realiza fallback automático transparente a 'cat' si el servidor no dispone de gzip.
 func (c *SSHClient) ReadFullLogFile(filename string) (string, error) {
 	targetPath, err := c.sanitizeFilename(filename)
 	if err != nil {
 		return "", err
+	}
+
+	gzCmd := fmt.Sprintf(`gzip -1 -c "%s"`, targetPath)
+	if gzBytes, gzErr := c.executeCommandRaw(gzCmd); gzErr == nil && len(gzBytes) > 2 && gzBytes[0] == 0x1f && gzBytes[1] == 0x8b {
+		if gzReader, err := gzip.NewReader(bytes.NewReader(gzBytes)); err == nil {
+			plainBytes, readErr := io.ReadAll(gzReader)
+			_ = gzReader.Close()
+			if readErr == nil {
+				return string(plainBytes), nil
+			}
+		}
 	}
 
 	cmd := fmt.Sprintf(`cat "%s"`, targetPath)

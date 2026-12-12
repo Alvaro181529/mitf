@@ -139,59 +139,64 @@ var (
 
 // ClassifyAlarmCategory determina la categoría de alarma en 4 niveles (Crítica, Mayor, Menor, Warning)
 // o Info operativo, conservando intactos ExceptionClass, OriginalSeverity y SeverityCode.
+// Optimizado en US-16: fast-path O(1) por código Ermes antes de convertir cadenas a minúsculas.
 func ClassifyAlarmCategory(rec *GELogRecord) (category string, label string, isAlarm bool, reason string) {
-	code := strings.TrimSpace(rec.ErmesCode)
-	excLower := strings.ToLower(strings.TrimSpace(rec.ExceptionClass))
-	origSevLower := strings.ToLower(strings.TrimSpace(rec.OriginalSeverity))
-	sevLower := strings.ToLower(strings.TrimSpace(rec.Severity))
-	msgLower := strings.ToLower(rec.Message)
-	procLower := strings.ToLower(strings.TrimSpace(rec.Process))
-
 	// 1. Eventos específicos de Resonancia Magnética (MRI)
 	if rec.ModalityTag == "MRI" {
 		switch rec.MRICategory {
 		case "MULTICOIL_BIAS_FAULT":
-			return AlarmCategoryCritical, AlarmCategoryLabel(AlarmCategoryCritical), true, "Fallo de polarización Multicoil (Open Circuit)"
+			return AlarmCategoryCritical, "Crítica", true, "Fallo de polarización Multicoil (Open Circuit)"
 		case "PRESCAN_FAILURE":
-			return AlarmCategoryMajor, AlarmCategoryLabel(AlarmCategoryMajor), true, "Fallo de módulo Prescan MRI"
+			return AlarmCategoryMajor, "Mayor", true, "Fallo de módulo Prescan MRI"
 		case "TABLE_INTERLOCK":
-			return AlarmCategoryWarning, AlarmCategoryLabel(AlarmCategoryWarning), true, "Interlock de camilla MRI"
+			return AlarmCategoryWarning, "Warning", true, "Interlock de camilla MRI"
 		case "SCAN_COUNTERS", "SYSTEM_STARTUP", "SERVICE_MODE":
-			return AlarmCategoryInfo, AlarmCategoryLabel(AlarmCategoryInfo), false, "Evento operativo MRI"
+			return AlarmCategoryInfo, "Info", false, "Evento operativo MRI"
 		}
 	}
 
+	code := strings.TrimSpace(rec.ErmesCode)
+
 	// 2. Códigos de acción del operador (control de falsos positivos — siempre Warning operativo)
 	if r, ok := geOperatorActionCodes[code]; ok {
-		return AlarmCategoryWarning, AlarmCategoryLabel(AlarmCategoryWarning), true, r
-	}
-	if strings.Contains(msgLower, "[stop scan]") || strings.Contains(msgLower, "operator aborted scanning") {
-		return AlarmCategoryWarning, AlarmCategoryLabel(AlarmCategoryWarning), true, "Acción del operador (STOP/Aborto manual)"
+		return AlarmCategoryWarning, "Warning", true, r
 	}
 
-	// 3. Códigos explícitamente informativos / operacionales
+	// 3. Códigos explícitamente informativos / operacionales (O(1))
 	if r, ok := geInfoCodes[code]; ok {
-		return AlarmCategoryInfo, AlarmCategoryLabel(AlarmCategoryInfo), false, r
+		return AlarmCategoryInfo, "Info", false, r
 	}
+
+	// 4. Reglas explícitas por código GE de alta precisión (O(1))
+	if r, ok := geCriticalCodes[code]; ok {
+		return AlarmCategoryCritical, "Crítica", true, r
+	}
+	if r, ok := geMajorCodes[code]; ok {
+		return AlarmCategoryMajor, "Mayor", true, r
+	}
+	if r, ok := geMinorCodes[code]; ok {
+		return AlarmCategoryMinor, "Menor", true, r
+	}
+	if r, ok := geWarningCodes[code]; ok {
+		return AlarmCategoryWarning, "Warning", true, r
+	}
+
+	// Solo calcular minúsculas cuando el código no está en las tablas rápidas O(1)
+	msgLower := strings.ToLower(rec.Message)
+	if strings.Contains(msgLower, "[stop scan]") || strings.Contains(msgLower, "operator aborted scanning") {
+		return AlarmCategoryWarning, "Warning", true, "Acción del operador (STOP/Aborto manual)"
+	}
+
+	procLower := strings.ToLower(strings.TrimSpace(rec.Process))
 	if procLower == "svc_notepad" || strings.HasPrefix(strings.TrimSpace(rec.Message), "INFO:") ||
 		strings.Contains(msgLower, "product configuration|") ||
 		strings.Contains(msgLower, "tube thermal check completed successfully") {
-		return AlarmCategoryInfo, AlarmCategoryLabel(AlarmCategoryInfo), false, "Registro informativo del sistema"
+		return AlarmCategoryInfo, "Info", false, "Registro informativo del sistema"
 	}
 
-	// 4. Reglas explícitas por código GE de alta precisión
-	if r, ok := geCriticalCodes[code]; ok {
-		return AlarmCategoryCritical, AlarmCategoryLabel(AlarmCategoryCritical), true, r
-	}
-	if r, ok := geMajorCodes[code]; ok {
-		return AlarmCategoryMajor, AlarmCategoryLabel(AlarmCategoryMajor), true, r
-	}
-	if r, ok := geMinorCodes[code]; ok {
-		return AlarmCategoryMinor, AlarmCategoryLabel(AlarmCategoryMinor), true, r
-	}
-	if r, ok := geWarningCodes[code]; ok {
-		return AlarmCategoryWarning, AlarmCategoryLabel(AlarmCategoryWarning), true, r
-	}
+	excLower := strings.ToLower(strings.TrimSpace(rec.ExceptionClass))
+	origSevLower := strings.ToLower(strings.TrimSpace(rec.OriginalSeverity))
+	sevLower := strings.ToLower(strings.TrimSpace(rec.Severity))
 
 	// 5. Reglas basadas en Exception Class + Severity originales del bloque GE
 	if excLower != "" {

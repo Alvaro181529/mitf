@@ -4,11 +4,20 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
 	"mitfv2/internal/parser"
 	"mitfv2/services"
+)
+
+// Constantes de tamaño de lote para batch upserts en PostgreSQL (límite PG: 65,535 parámetros por query).
+const (
+	ParsedLogsBatchSize  = 500 // 500 * 32 cols = 16,000 params
+	WarmupBatchSize      = 500 // 500 * 17 cols = 8,500 params
+	CANFramesBatchSize   = 1000 // 1000 * 8 cols = 8,000 params
 )
 
 // LogStorageRepository define las operaciones para persistir datos parseados en PostgreSQL.
@@ -153,60 +162,70 @@ func (s *LogStorageRepository) RecordFileSyncStatus(serverID int64, filename, fi
 	return err
 }
 
-// SaveParsedLogs guarda en batch registros de gesys_ct99.log evitando duplicados por (server_id, sr_id, epoch).
-// Retorna cuántos registros nuevos fueron efectivamente insertados.
-func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.GELogRecord) (int, error) {
-	if len(records) == 0 || s.db == nil {
-		return 0, nil
+// BuildParsedLogsBatchQuery construye una sentencia INSERT multi-fila (US-16) deduplicando
+// claves (sr_id, epoch) dentro del mismo lote para evitar errores ON CONFLICT DO UPDATE en PostgreSQL.
+func BuildParsedLogsBatchQuery(serverID int64, batch []parser.GELogRecord) (string, []interface{}, int) {
+	const numCols = 32
+	if len(batch) == 0 {
+		return "", nil, 0
 	}
 
-	tx, err := s.db.Begin()
-	if err != nil {
-		return 0, err
+	// Deduplicar por (sr_id, epoch) dentro del mismo lote conservando la última ocurrencia
+	type dedupKey struct {
+		srID  string
+		epoch int64
 	}
-	defer tx.Rollback()
-
-	query := `
-		INSERT INTO parsed_logs (
-			server_id, sr_id, log_date, log_timestamp, epoch, ermes_code,
-			severity_code, severity, host, process, source_file, device,
-			serial_number, tube_health_index, tube_heat_load, accumulated_scans,
-			total_slice_count, mas_accumulated, gantry_revolutions, tube_temperature,
-			message, source_filename, file_sha256, line_start, line_end, byte_offset,
-			event_seq, exception_class, original_severity, alarm_category, exam_series_scan, channel
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32)
-		ON CONFLICT (server_id, sr_id, epoch) DO UPDATE SET
-			message = EXCLUDED.message,
-			severity = EXCLUDED.severity,
-			severity_code = EXCLUDED.severity_code,
-			ermes_code = EXCLUDED.ermes_code,
-			tube_temperature = EXCLUDED.tube_temperature,
-			mas_accumulated = EXCLUDED.mas_accumulated,
-			gantry_revolutions = EXCLUDED.gantry_revolutions,
-			source_filename = EXCLUDED.source_filename,
-			file_sha256 = EXCLUDED.file_sha256,
-			line_start = EXCLUDED.line_start,
-			line_end = EXCLUDED.line_end,
-			byte_offset = EXCLUDED.byte_offset,
-			event_seq = EXCLUDED.event_seq,
-			exception_class = EXCLUDED.exception_class,
-			original_severity = EXCLUDED.original_severity,
-			alarm_category = EXCLUDED.alarm_category,
-			exam_series_scan = EXCLUDED.exam_series_scan,
-			channel = EXCLUDED.channel
-	`
-	stmt, err := tx.Prepare(query)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-
-	inserted := 0
-	for _, r := range records {
-		srID := strings.TrimSpace(r.SRID)
+	lastIndex := make(map[dedupKey]int, len(batch))
+	for i := range batch {
+		srID := strings.TrimSpace(batch[i].SRID)
 		if srID == "" {
 			continue
 		}
+		lastIndex[dedupKey{srID: srID, epoch: batch[i].Epoch}] = i
+	}
+
+	effective := make([]parser.GELogRecord, 0, len(lastIndex))
+	for i := range batch {
+		srID := strings.TrimSpace(batch[i].SRID)
+		if srID == "" {
+			continue
+		}
+		if lastIndex[dedupKey{srID: srID, epoch: batch[i].Epoch}] == i {
+			effective = append(effective, batch[i])
+		}
+	}
+	if len(effective) == 0 {
+		return "", nil, 0
+	}
+
+	var sb strings.Builder
+	sb.Grow(len(effective)*140 + 600)
+	sb.WriteString(`INSERT INTO parsed_logs (
+		server_id, sr_id, log_date, log_timestamp, epoch, ermes_code,
+		severity_code, severity, host, process, source_file, device,
+		serial_number, tube_health_index, tube_heat_load, accumulated_scans,
+		total_slice_count, mas_accumulated, gantry_revolutions, tube_temperature,
+		message, source_filename, file_sha256, line_start, line_end, byte_offset,
+		event_seq, exception_class, original_severity, alarm_category, exam_series_scan, channel
+	) VALUES `)
+
+	args := make([]interface{}, 0, len(effective)*numCols)
+	paramIdx := 1
+
+	for rowIdx, r := range effective {
+		if rowIdx > 0 {
+			sb.WriteByte(',')
+		}
+		sb.WriteByte('(')
+		for col := 0; col < numCols; col++ {
+			if col > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(paramIdx))
+			paramIdx++
+		}
+		sb.WriteByte(')')
 
 		var parsedTime *time.Time
 		if r.Timestamp != "" {
@@ -215,9 +234,9 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 			}
 		}
 
-		res, err := stmt.Exec(
+		args = append(args,
 			serverID,
-			srID,
+			strings.TrimSpace(r.SRID),
 			r.Date,
 			parsedTime,
 			r.Epoch,
@@ -249,10 +268,60 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 			r.ExamSeriesScan,
 			r.Channel,
 		)
-		if err == nil {
-			if aff, _ := res.RowsAffected(); aff > 0 {
-				inserted++
-			}
+	}
+
+	sb.WriteString(` ON CONFLICT (server_id, sr_id, epoch) DO UPDATE SET
+		message = EXCLUDED.message,
+		severity = EXCLUDED.severity,
+		severity_code = EXCLUDED.severity_code,
+		ermes_code = EXCLUDED.ermes_code,
+		tube_temperature = EXCLUDED.tube_temperature,
+		mas_accumulated = EXCLUDED.mas_accumulated,
+		gantry_revolutions = EXCLUDED.gantry_revolutions,
+		source_filename = EXCLUDED.source_filename,
+		file_sha256 = EXCLUDED.file_sha256,
+		line_start = EXCLUDED.line_start,
+		line_end = EXCLUDED.line_end,
+		byte_offset = EXCLUDED.byte_offset,
+		event_seq = EXCLUDED.event_seq,
+		exception_class = EXCLUDED.exception_class,
+		original_severity = EXCLUDED.original_severity,
+		alarm_category = EXCLUDED.alarm_category,
+		exam_series_scan = EXCLUDED.exam_series_scan,
+		channel = EXCLUDED.channel`)
+
+	return sb.String(), args, len(effective)
+}
+
+// SaveParsedLogs guarda en lotes multi-fila (batch upsert US-16) registros de gesys_ct99.log
+// evitando duplicados por (server_id, sr_id, epoch). Reduce ~23k round-trips a ~46 lotes.
+func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.GELogRecord) (int, error) {
+	if len(records) == 0 || s.db == nil {
+		return 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	inserted := 0
+	for start := 0; start < len(records); start += ParsedLogsBatchSize {
+		end := start + ParsedLogsBatchSize
+		if end > len(records) {
+			end = len(records)
+		}
+		query, args, rowCount := BuildParsedLogsBatchQuery(serverID, records[start:end])
+		if rowCount == 0 {
+			continue
+		}
+		res, err := tx.Exec(query, args...)
+		if err != nil {
+			return inserted, fmt.Errorf("error en batch upsert parsed_logs [%d:%d]: %w", start, end, err)
+		}
+		if aff, err := res.RowsAffected(); err == nil {
+			inserted += int(aff)
 		}
 	}
 
@@ -263,7 +332,136 @@ func (s *LogStorageRepository) SaveParsedLogs(serverID int64, records []parser.G
 	return inserted, nil
 }
 
-// SaveTubeWarmupCycles guarda ciclos de calentamiento de tubo en PostgreSQL evitando duplicados.
+// SaveParsedLogsIfChanged verifica primero en log_file_sync_status si el checksum SHA-256 y el conteo
+// ya coinciden para omitir re-escrituras redundantes (US-16). Retorna (inserted, skipped, error).
+func (s *LogStorageRepository) SaveParsedLogsIfChanged(
+	serverID int64,
+	filename string,
+	fileSize string,
+	checksum string,
+	linesRead int,
+	records []parser.GELogRecord,
+) (int, bool, error) {
+	if s.db == nil || len(records) == 0 {
+		return 0, true, nil
+	}
+
+	if checksum != "" && filename != "" {
+		if prev, err := s.GetLogFileSyncStatus(serverID, filename); err == nil && prev != nil {
+			if prev.FileChecksum == checksum && prev.TotalRecordsParsed == len(records) {
+				return 0, true, nil
+			}
+		}
+	}
+
+	inserted, err := s.SaveParsedLogs(serverID, records)
+	if err != nil {
+		return inserted, false, err
+	}
+	_ = s.RecordFileSyncStatus(serverID, filename, "", fileSize, "", checksum, linesRead, len(records), inserted)
+	return inserted, false, nil
+}
+
+// QueryParsedLogs consulta registros persistidos en PostgreSQL usando los índices compuestos (US-16).
+func (s *LogStorageRepository) QueryParsedLogs(serverID int64, opts parser.FilterOptions) ([]parser.GELogRecord, int, error) {
+	if s.db == nil {
+		return []parser.GELogRecord{}, 0, nil
+	}
+
+	where := []string{"1=1"}
+	args := []interface{}{}
+	argIdx := 1
+
+	if serverID > 0 {
+		where = append(where, fmt.Sprintf("server_id = $%d", argIdx))
+		args = append(args, serverID)
+		argIdx++
+	}
+	if opts.AlarmCategory != "" {
+		cat := strings.ToUpper(strings.TrimSpace(opts.AlarmCategory))
+		if cat == "ALARMS" || cat == "ALL_ALARMS" {
+			where = append(where, "alarm_category <> 'INFO'")
+		} else {
+			where = append(where, fmt.Sprintf("alarm_category = $%d", argIdx))
+			args = append(args, cat)
+			argIdx++
+		}
+	}
+	if opts.ErmesCode != "" {
+		where = append(where, fmt.Sprintf("ermes_code = $%d", argIdx))
+		args = append(args, strings.TrimSpace(opts.ErmesCode))
+		argIdx++
+	}
+	if opts.Exam != "" {
+		where = append(where, fmt.Sprintf("exam_series_scan ILIKE $%d", argIdx))
+		args = append(args, "%"+strings.TrimSpace(opts.Exam)+"%")
+		argIdx++
+	}
+	if opts.Host != "" {
+		where = append(where, fmt.Sprintf("(host ILIKE $%d OR process ILIKE $%d)", argIdx, argIdx))
+		args = append(args, "%"+strings.TrimSpace(opts.Host)+"%")
+		argIdx++
+	}
+
+	whereClause := strings.Join(where, " AND ")
+
+	var total int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM parsed_logs WHERE "+whereClause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+
+	limit := opts.Limit
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	page := opts.Page
+	if page <= 0 {
+		page = 1
+	}
+	offset := (page - 1) * limit
+
+	query := fmt.Sprintf(`
+		SELECT sr_id, log_date, epoch, ermes_code, severity_code, severity,
+		       host, process, source_file, device, message,
+		       source_filename, file_sha256, line_start, line_end, byte_offset,
+		       event_seq, exception_class, original_severity, alarm_category, exam_series_scan, channel
+		FROM parsed_logs
+		WHERE %s
+		ORDER BY epoch DESC, event_seq DESC
+		LIMIT $%d OFFSET $%d
+	`, whereClause, argIdx, argIdx+1)
+	args = append(args, limit, offset)
+
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	out := make([]parser.GELogRecord, 0, limit)
+	for rows.Next() {
+		var r parser.GELogRecord
+		if err := rows.Scan(
+			&r.SRID, &r.Date, &r.Epoch, &r.ErmesCode, &r.SeverityCode, &r.Severity,
+			&r.Host, &r.Process, &r.SourceFile, &r.Device, &r.Message,
+			&r.SourceFilename, &r.FileSHA256, &r.LineStart, &r.LineEnd, &r.ByteOffset,
+			&r.EventSeq, &r.ExceptionClass, &r.OriginalSeverity, &r.AlarmCategory, &r.ExamSeriesScan, &r.Channel,
+		); err != nil {
+			return nil, 0, err
+		}
+		if r.Epoch > 0 {
+			t := time.Unix(r.Epoch, 0).UTC()
+			r.Timestamp = t.Format("2006-01-02 15:04:05")
+			r.TimestampISO = t.Format(time.RFC3339)
+		}
+		r.AlarmCategoryLbl = parser.AlarmCategoryLabel(r.AlarmCategory)
+		r.IsAlarm = r.AlarmCategory != parser.AlarmCategoryInfo
+		out = append(out, r)
+	}
+	return out, total, nil
+}
+
+// SaveTubeWarmupCycles guarda ciclos de calentamiento de tubo en PostgreSQL en lotes multi-fila (US-16).
 func (s *LogStorageRepository) SaveTubeWarmupCycles(serverID int64, cycles []services.WarmupRoutineCycle) (int, error) {
 	if len(cycles) == 0 || s.db == nil {
 		return 0, nil
@@ -275,66 +473,91 @@ func (s *LogStorageRepository) SaveTubeWarmupCycles(serverID int64, cycles []ser
 	}
 	defer tx.Rollback()
 
-	query := `
-		INSERT INTO parsed_tube_warmup (
+	const numCols = 17
+	count := 0
+	for start := 0; start < len(cycles); start += WarmupBatchSize {
+		end := start + WarmupBatchSize
+		if end > len(cycles) {
+			end = len(cycles)
+		}
+		chunk := cycles[start:end]
+
+		type wKey struct {
+			routineType string
+			startEpoch  int64
+		}
+		lastIdx := make(map[wKey]int, len(chunk))
+		for i, c := range chunk {
+			lastIdx[wKey{c.RoutineType, c.StartEpoch}] = i
+		}
+		var effective []services.WarmupRoutineCycle
+		for i, c := range chunk {
+			if lastIdx[wKey{c.RoutineType, c.StartEpoch}] == i {
+				effective = append(effective, c)
+			}
+		}
+		if len(effective) == 0 {
+			continue
+		}
+
+		var sb strings.Builder
+		sb.WriteString(`INSERT INTO parsed_tube_warmup (
 			server_id, routine_type, status, start_time, start_epoch,
 			end_time, end_epoch, duration_seconds, initial_temp_celsius,
 			final_temp_celsius, temp_rise_celsius, process, start_ermes_code,
 			end_ermes_code, start_sr_id, end_sr_id, details
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
-		ON CONFLICT (server_id, routine_type, start_epoch) DO UPDATE SET
+		) VALUES `)
+		args := make([]interface{}, 0, len(effective)*numCols)
+		p := 1
+		for idx, c := range effective {
+			if idx > 0 {
+				sb.WriteByte(',')
+			}
+			sb.WriteByte('(')
+			for col := 0; col < numCols; col++ {
+				if col > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteByte('$')
+				sb.WriteString(strconv.Itoa(p))
+				p++
+			}
+			sb.WriteByte(')')
+
+			var startTime *time.Time
+			if c.StartTimeISO != "" {
+				if t, err := time.Parse(time.RFC3339, c.StartTimeISO); err == nil {
+					startTime = &t
+				}
+			}
+			var endTime *time.Time
+			if c.EndTimeISO != "" {
+				if t, err := time.Parse(time.RFC3339, c.EndTimeISO); err == nil {
+					endTime = &t
+				}
+			}
+			args = append(args,
+				serverID, c.RoutineType, c.Status, startTime, c.StartEpoch,
+				endTime, c.EndEpoch, c.DurationSeconds, c.InitialTempCelsius,
+				c.FinalTempCelsius, c.TempRiseCelsius, c.Process, c.StartErmesCode,
+				c.EndErmesCode, c.StartSRID, c.EndSRID, c.Details,
+			)
+		}
+		sb.WriteString(` ON CONFLICT (server_id, routine_type, start_epoch) DO UPDATE SET
 			status = EXCLUDED.status,
 			final_temp_celsius = EXCLUDED.final_temp_celsius,
 			temp_rise_celsius = EXCLUDED.temp_rise_celsius,
 			duration_seconds = EXCLUDED.duration_seconds,
 			end_epoch = EXCLUDED.end_epoch,
 			end_time = EXCLUDED.end_time,
-			details = EXCLUDED.details
-	`
-	stmt, err := tx.Prepare(query)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
+			details = EXCLUDED.details`)
 
-	count := 0
-	for _, c := range cycles {
-		var startTime *time.Time
-		if c.StartTimeISO != "" {
-			if t, err := time.Parse(time.RFC3339, c.StartTimeISO); err == nil {
-				startTime = &t
-			}
+		res, err := tx.Exec(sb.String(), args...)
+		if err != nil {
+			return count, err
 		}
-		var endTime *time.Time
-		if c.EndTimeISO != "" {
-			if t, err := time.Parse(time.RFC3339, c.EndTimeISO); err == nil {
-				endTime = &t
-			}
-		}
-
-		res, err := stmt.Exec(
-			serverID,
-			c.RoutineType,
-			c.Status,
-			startTime,
-			c.StartEpoch,
-			endTime,
-			c.EndEpoch,
-			c.DurationSeconds,
-			c.InitialTempCelsius,
-			c.FinalTempCelsius,
-			c.TempRiseCelsius,
-			c.Process,
-			c.StartErmesCode,
-			c.EndErmesCode,
-			c.StartSRID,
-			c.EndSRID,
-			c.Details,
-		)
-		if err == nil {
-			if aff, _ := res.RowsAffected(); aff > 0 {
-				count++
-			}
+		if aff, err := res.RowsAffected(); err == nil {
+			count += int(aff)
 		}
 	}
 
@@ -345,7 +568,7 @@ func (s *LogStorageRepository) SaveTubeWarmupCycles(serverID int64, cycles []ser
 	return count, nil
 }
 
-// SaveCANFrames guarda tramas de bus CAN de jedi_can_at_error.log en PostgreSQL evitando duplicados.
+// SaveCANFrames guarda tramas de bus CAN de jedi_can_at_error.log en PostgreSQL en lotes multi-fila (US-16).
 func (s *LogStorageRepository) SaveCANFrames(serverID int64, frames []parser.CANFrame) (int, error) {
 	if len(frames) == 0 || s.db == nil {
 		return 0, nil
@@ -357,35 +580,48 @@ func (s *LogStorageRepository) SaveCANFrames(serverID int64, frames []parser.CAN
 	}
 	defer tx.Rollback()
 
-	query := `
-		INSERT INTO parsed_can_frames (
-			server_id, timestamp_ms, direction, can_id, dlc, payload, is_heartbeat, subsystem_id
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT (server_id, timestamp_ms, can_id, direction) DO NOTHING
-	`
-	stmt, err := tx.Prepare(query)
-	if err != nil {
-		return 0, err
-	}
-	defer stmt.Close()
-
+	const numCols = 8
 	count := 0
-	for _, f := range frames {
-		payloadStr := strings.Join(f.Payload, " ")
-		res, err := stmt.Exec(
-			serverID,
-			f.TimestampMS,
-			f.Direction,
-			f.CANID,
-			f.DLC,
-			payloadStr,
-			f.IsHeartbeat,
-			f.SubsystemID,
-		)
-		if err == nil {
-			if aff, _ := res.RowsAffected(); aff > 0 {
-				count++
+	for start := 0; start < len(frames); start += CANFramesBatchSize {
+		end := start + CANFramesBatchSize
+		if end > len(frames) {
+			end = len(frames)
+		}
+		chunk := frames[start:end]
+
+		var sb strings.Builder
+		sb.WriteString(`INSERT INTO parsed_can_frames (
+			server_id, timestamp_ms, direction, can_id, dlc, payload, is_heartbeat, subsystem_id
+		) VALUES `)
+		args := make([]interface{}, 0, len(chunk)*numCols)
+		p := 1
+		for idx, f := range chunk {
+			if idx > 0 {
+				sb.WriteByte(',')
 			}
+			sb.WriteByte('(')
+			for col := 0; col < numCols; col++ {
+				if col > 0 {
+					sb.WriteByte(',')
+				}
+				sb.WriteByte('$')
+				sb.WriteString(strconv.Itoa(p))
+				p++
+			}
+			sb.WriteByte(')')
+			args = append(args,
+				serverID, f.TimestampMS, f.Direction, f.CANID,
+				f.DLC, strings.Join(f.Payload, " "), f.IsHeartbeat, f.SubsystemID,
+			)
+		}
+		sb.WriteString(` ON CONFLICT (server_id, timestamp_ms, can_id, direction) DO NOTHING`)
+
+		res, err := tx.Exec(sb.String(), args...)
+		if err != nil {
+			return count, err
+		}
+		if aff, err := res.RowsAffected(); err == nil {
+			count += int(aff)
 		}
 	}
 

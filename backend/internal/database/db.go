@@ -227,6 +227,11 @@ func (r *DBRepository) migrate() error {
 	ALTER TABLE parsed_logs ADD COLUMN IF NOT EXISTS channel VARCHAR(30) DEFAULT '';
 	CREATE INDEX IF NOT EXISTS idx_parsed_logs_alarm_category ON parsed_logs(alarm_category);
 	CREATE INDEX IF NOT EXISTS idx_parsed_logs_exam_series_scan ON parsed_logs(exam_series_scan);
+	-- Índices compuestos US-16 para acelerar almacenamiento condicional y consultas filtradas
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_server_epoch ON parsed_logs(server_id, epoch DESC);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_server_ermes ON parsed_logs(server_id, ermes_code);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_server_cat_epoch ON parsed_logs(server_id, alarm_category, epoch DESC);
+	CREATE INDEX IF NOT EXISTS idx_parsed_logs_server_sha256 ON parsed_logs(server_id, file_sha256);
 
 	-- Tabla de rutinas de calentamiento parseadas
 	CREATE TABLE IF NOT EXISTS parsed_tube_warmup (

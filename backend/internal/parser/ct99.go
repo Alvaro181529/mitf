@@ -212,16 +212,77 @@ func ParseAndFormatTimestamp(raw string, existingEpoch int64) (string, string, s
 	return raw, "", raw, existingEpoch
 }
 
+// containsFoldASCII verifica rápidamente si s contiene substr (substr debe estar en minúsculas) sin asignar strings nuevos.
+func containsFoldASCII(s, lowerSubstr string) bool {
+	n := len(lowerSubstr)
+	if n == 0 {
+		return true
+	}
+	if len(s) < n {
+		return false
+	}
+	first := lowerSubstr[0]
+	limit := len(s) - n
+	for i := 0; i <= limit; i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != first {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			cj := s[i+j]
+			if cj >= 'A' && cj <= 'Z' {
+				cj += 'a' - 'A'
+			}
+			if cj != lowerSubstr[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+// parseBlockMarker extrae el ID numérico de líneas "SR <num>" o "EN <num>" sin usar regex (fast-path US-16).
+func parseBlockMarker(trimmed, prefix string) (string, bool) {
+	if !strings.HasPrefix(trimmed, prefix) {
+		return "", false
+	}
+	rest := strings.TrimSpace(trimmed[len(prefix):])
+	if len(rest) == 0 {
+		return "", false
+	}
+	end := 0
+	for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return "", false
+	}
+	return rest[:end], true
+}
+
 // ParseCT99Logs lee un reader línea por línea mediante bufio.Reader para conservar
 // con exactitud el número de línea y el desplazamiento en bytes (US-01) de cada bloque SR..EN.
 func ParseCT99Logs(r io.Reader, maxRecords int) ([]GELogRecord, error) {
-	reader := bufio.NewReaderSize(r, 64*1024)
+	reader := bufio.NewReaderSize(r, 128*1024)
 
-	var records []GELogRecord
+	initCap := 256
+	if maxRecords > 0 && maxRecords < initCap {
+		initCap = maxRecords
+	}
+	records := make([]GELogRecord, 0, initCap)
 	var currentID string
 	var inBlock bool
-	var blockLines []string
+	blockLines := make([]string, 0, 16)
 	var rawBlockBuilder strings.Builder
+	rawBlockBuilder.Grow(512)
 
 	var lineNum int
 	var currentByteOffset int64
@@ -237,16 +298,19 @@ func ParseCT99Logs(r io.Reader, maxRecords int) ([]GELogRecord, error) {
 			trimmed := strings.TrimSpace(cleanLine)
 
 			if !inBlock {
-				if matches := reBlockHeader.FindStringSubmatch(trimmed); len(matches) > 1 {
+				if id, ok := parseBlockMarker(trimmed, "SR"); ok && len(trimmed) > 2 && (trimmed[2] == ' ' || trimmed[2] == '\t') {
 					inBlock = true
-					currentID = matches[1]
+					currentID = id
 					blockStartLine = lineNum
 					srIdx := strings.Index(rawLine, "SR ")
 					if srIdx < 0 {
-						srIdx = 0
+						srIdx = strings.Index(rawLine, "SR")
+						if srIdx < 0 {
+							srIdx = 0
+						}
 					}
 					blockStartByte = currentByteOffset + int64(srIdx)
-					blockLines = []string{cleanLine}
+					blockLines = append(blockLines[:0], cleanLine)
 					rawBlockBuilder.Reset()
 					rawBlockBuilder.WriteString(rawLine[srIdx:])
 				}
@@ -254,8 +318,7 @@ func ParseCT99Logs(r io.Reader, maxRecords int) ([]GELogRecord, error) {
 				blockLines = append(blockLines, cleanLine)
 				rawBlockBuilder.WriteString(rawLine)
 
-				if matches := reBlockFooter.FindStringSubmatch(trimmed); len(matches) > 1 {
-					footerID := matches[1]
+				if footerID, ok := parseBlockMarker(trimmed, "EN"); ok && len(trimmed) > 2 && (trimmed[2] == ' ' || trimmed[2] == '\t') {
 					if footerID == currentID {
 						record := parseSingleBlock(currentID, blockLines)
 						record.LineStart = blockStartLine
@@ -271,7 +334,7 @@ func ParseCT99Logs(r io.Reader, maxRecords int) ([]GELogRecord, error) {
 					}
 					inBlock = false
 					currentID = ""
-					blockLines = nil
+					blockLines = blockLines[:0]
 					rawBlockBuilder.Reset()
 				}
 			}
@@ -410,12 +473,14 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 			continue
 		}
 
-		if d := reDate.FindString(line); d != "" {
-			if rawDateFound == "" || strings.TrimSpace(line) == strings.TrimSpace(d) {
-				rawDateFound = d
-			}
-			if strings.TrimSpace(line) == strings.TrimSpace(d) {
-				continue
+		if strings.Contains(line, ":") && len(line) >= 20 {
+			if d := reDate.FindString(line); d != "" {
+				if rawDateFound == "" || strings.TrimSpace(line) == strings.TrimSpace(d) {
+					rawDateFound = d
+				}
+				if strings.TrimSpace(line) == strings.TrimSpace(d) {
+					continue
+				}
 			}
 		}
 
@@ -438,13 +503,15 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 		}
 
 		// US-01 / US-03: Extraer Exception Class y Severity originales de GE
-		if m := reExceptionClassSev.FindStringSubmatch(line); len(m) > 2 {
-			rec.ExceptionClass = strings.TrimSpace(m[1])
-			rec.OriginalSeverity = strings.TrimSpace(m[2])
-			if rec.OriginalSeverity != "" {
-				rec.Severity = rec.OriginalSeverity
+		if containsFoldASCII(line, "exception class") {
+			if m := reExceptionClassSev.FindStringSubmatch(line); len(m) > 2 {
+				rec.ExceptionClass = strings.TrimSpace(m[1])
+				rec.OriginalSeverity = strings.TrimSpace(m[2])
+				if rec.OriginalSeverity != "" {
+					rec.Severity = rec.OriginalSeverity
+				}
+				continue
 			}
-			continue
 		}
 
 		// Ignorar línea redundante "File : xxx    Line# : yyy" solo si ya tenemos SourceFile
@@ -452,135 +519,160 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 			continue
 		}
 
-		if m := reSystemFunction.FindStringSubmatch(line); len(m) > 1 {
-			fn := strings.TrimSpace(m[1])
-			if fn != "" && !strings.EqualFold(fn, "No System Function Reported") {
-				rec.SystemFunction = fn
+		if containsFoldASCII(line, "function") {
+			if m := reSystemFunction.FindStringSubmatch(line); len(m) > 1 {
+				fn := strings.TrimSpace(m[1])
+				if fn != "" && !strings.EqualFold(fn, "No System Function Reported") {
+					rec.SystemFunction = fn
+				}
+				continue
 			}
-			continue
 		}
 
-		if m := reScanSeqID.FindStringSubmatch(line); len(m) > 1 {
-			rec.ScanSeqID = strings.TrimSpace(m[1])
-			continue
+		if containsFoldASCII(line, "scan seq id") {
+			if m := reScanSeqID.FindStringSubmatch(line); len(m) > 1 {
+				rec.ScanSeqID = strings.TrimSpace(m[1])
+				continue
+			}
 		}
 
 		// US-02: Extraer Scan Type y Exam/Series/Scan (ej: "Scan Type : Helical Scan: 34865/1/1")
-		if m := reScanTypeTriple.FindStringSubmatch(line); len(m) > 4 {
-			st := strings.TrimSpace(m[1])
-			rec.ScanType = st
-			rec.ScanMode = inferScanMode(st)
-			exam, series, scan := m[2], m[3], m[4]
-			if exam != "0" || series != "0" || scan != "0" {
-				rec.ExamNumber = exam
-				rec.SeriesNumber = series
-				rec.ScanNumber = scan
-				rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", exam, series, scan)
+		if containsFoldASCII(line, "scan type") {
+			if m := reScanTypeTriple.FindStringSubmatch(line); len(m) > 4 {
+				st := strings.TrimSpace(m[1])
+				rec.ScanType = st
+				rec.ScanMode = inferScanMode(st)
+				exam, series, scan := m[2], m[3], m[4]
+				if exam != "0" || series != "0" || scan != "0" {
+					rec.ExamNumber = exam
+					rec.SeriesNumber = series
+					rec.ScanNumber = scan
+					rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", exam, series, scan)
+				}
+				continue
 			}
-			continue
 		}
 
-		if rec.ErmesCode == "" {
+		if rec.ErmesCode == "" && containsFoldASCII(line, "ermes") {
 			if m := reErmesHash.FindStringSubmatch(line); len(m) > 1 {
 				rec.ErmesCode = strings.TrimSpace(m[1])
 				continue
 			}
 		}
 
-		if m := reDevice.FindStringSubmatch(line); len(m) > 1 {
-			rec.Device = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reSerialNumber.FindStringSubmatch(line); len(m) > 1 {
-			rec.SerialNumber = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reTubeHealthIndex.FindStringSubmatch(line); len(m) > 1 {
-			rec.TubeHealthIndex = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reTubeHeatLoad.FindStringSubmatch(line); len(m) > 1 {
-			rec.TubeHeatLoad = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reScans.FindStringSubmatch(line); len(m) > 1 {
-			rec.AccumulatedScans = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reSlices.FindStringSubmatch(line); len(m) > 1 {
-			rec.TotalSliceCount = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reMasAccumulated.FindStringSubmatch(line); len(m) > 1 {
-			val := m[1]
-			if val == "" && len(m) > 2 {
-				val = m[2]
-			}
-			rec.MasAccumulated = strings.TrimSpace(val)
-			continue
-		}
-
-		if m := reGantryRevolutions.FindStringSubmatch(line); len(m) > 1 {
-			rec.GantryRevolutions = strings.TrimSpace(m[1])
-			continue
-		}
-
-		if m := reTubeTemp.FindStringSubmatch(line); len(m) > 1 {
-			rec.TubeTemperature = strings.TrimSpace(m[1])
-			// Preservar la línea completa en el mensaje si describe calentamiento
-			if strings.Contains(line, "Warmup") || strings.Contains(line, "Warm up") || strings.Contains(line, "WarmupII") {
-				nonMetaLines = append(nonMetaLines, line)
+		if containsFoldASCII(line, "device") {
+			if m := reDevice.FindStringSubmatch(line); len(m) > 1 {
+				rec.Device = strings.TrimSpace(m[1])
 				continue
 			}
-			continue
+		}
+
+		if containsFoldASCII(line, "serial number") {
+			if m := reSerialNumber.FindStringSubmatch(line); len(m) > 1 {
+				rec.SerialNumber = strings.TrimSpace(m[1])
+				continue
+			}
+		}
+
+		if containsFoldASCII(line, "tube ") {
+			if m := reTubeHealthIndex.FindStringSubmatch(line); len(m) > 1 {
+				rec.TubeHealthIndex = strings.TrimSpace(m[1])
+				continue
+			}
+			if m := reTubeHeatLoad.FindStringSubmatch(line); len(m) > 1 {
+				rec.TubeHeatLoad = strings.TrimSpace(m[1])
+				continue
+			}
+			if m := reTubeTemp.FindStringSubmatch(line); len(m) > 1 {
+				rec.TubeTemperature = strings.TrimSpace(m[1])
+				if strings.Contains(line, "Warmup") || strings.Contains(line, "Warm up") || strings.Contains(line, "WarmupII") {
+					nonMetaLines = append(nonMetaLines, line)
+					continue
+				}
+				continue
+			}
+		}
+
+		if containsFoldASCII(line, "accumulated scans") {
+			if m := reScans.FindStringSubmatch(line); len(m) > 1 {
+				rec.AccumulatedScans = strings.TrimSpace(m[1])
+				continue
+			}
+		}
+
+		if containsFoldASCII(line, "total slice count") {
+			if m := reSlices.FindStringSubmatch(line); len(m) > 1 {
+				rec.TotalSliceCount = strings.TrimSpace(m[1])
+				continue
+			}
+		}
+
+		if containsFoldASCII(line, "mas") || containsFoldASCII(line, "reports a total of") {
+			if m := reMasAccumulated.FindStringSubmatch(line); len(m) > 1 {
+				val := m[1]
+				if val == "" && len(m) > 2 {
+					val = m[2]
+				}
+				rec.MasAccumulated = strings.TrimSpace(val)
+				continue
+			}
+		}
+
+		if containsFoldASCII(line, "gantry revolutions") {
+			if m := reGantryRevolutions.FindStringSubmatch(line); len(m) > 1 {
+				rec.GantryRevolutions = strings.TrimSpace(m[1])
+				continue
+			}
 		}
 
 		// US-02: Extraer datos clínicos sin descartar la línea del mensaje completo
-		if m := reExamSeriesKV.FindStringSubmatch(line); len(m) > 2 {
-			if rec.ExamNumber == "" {
-				rec.ExamNumber = m[1]
-				rec.SeriesNumber = m[2]
-				if len(m) > 3 && m[3] != "" {
-					rec.ScanNumber = m[3]
-					rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", m[1], m[2], m[3])
-				} else {
-					rec.ExamSeriesScan = fmt.Sprintf("%s/%s", m[1], m[2])
+		if containsFoldASCII(line, "exam") && strings.Contains(line, "=") {
+			if m := reExamSeriesKV.FindStringSubmatch(line); len(m) > 2 {
+				if rec.ExamNumber == "" {
+					rec.ExamNumber = m[1]
+					rec.SeriesNumber = m[2]
+					if len(m) > 3 && m[3] != "" {
+						rec.ScanNumber = m[3]
+						rec.ExamSeriesScan = fmt.Sprintf("%s/%s/%s", m[1], m[2], m[3])
+					} else {
+						rec.ExamSeriesScan = fmt.Sprintf("%s/%s", m[1], m[2])
+					}
 				}
 			}
 		}
-		if m := reNumSlicesKV.FindStringSubmatch(line); len(m) > 1 {
-			if n, err := strconv.Atoi(m[1]); err == nil {
-				rec.CompletedImages = &n
+		if containsFoldASCII(line, "numslices") {
+			if m := reNumSlicesKV.FindStringSubmatch(line); len(m) > 1 {
+				if n, err := strconv.Atoi(m[1]); err == nil {
+					rec.CompletedImages = &n
+				}
 			}
 		}
-		if m := reProspectiveExam.FindStringSubmatch(line); len(m) > 1 {
-			if rec.ExamNumber == "" {
-				rec.ExamNumber = m[1]
-			}
-			if len(m) > 2 && strings.TrimSpace(m[2]) != "" {
-				rec.Protocol = strings.TrimSpace(m[2])
+		if containsFoldASCII(line, "spective exam") {
+			if m := reProspectiveExam.FindStringSubmatch(line); len(m) > 1 {
+				if rec.ExamNumber == "" {
+					rec.ExamNumber = m[1]
+				}
+				if len(m) > 2 && strings.TrimSpace(m[2]) != "" {
+					rec.Protocol = strings.TrimSpace(m[2])
+				}
 			}
 		}
-		if m := reSeriesImages.FindStringSubmatch(line); len(m) > 3 {
-			if imgs, err := strconv.Atoi(m[3]); err == nil {
-				isScout := strings.Contains(strings.ToLower(line), "(scout)")
-				if !isScout {
-					nonScoutImagesTotal += imgs
-					hasNonScoutSeriesImages = true
-					if rec.SeriesNumber == "" {
-						rec.SeriesNumber = m[1]
+		if containsFoldASCII(line, "series") && containsFoldASCII(line, "images") {
+			if m := reSeriesImages.FindStringSubmatch(line); len(m) > 3 {
+				if imgs, err := strconv.Atoi(m[3]); err == nil {
+					isScout := containsFoldASCII(line, "(scout)")
+					if !isScout {
+						nonScoutImagesTotal += imgs
+						hasNonScoutSeriesImages = true
+						if rec.SeriesNumber == "" {
+							rec.SeriesNumber = m[1]
+						}
+						if m[2] != "" && rec.ScanNumber == "" {
+							rec.ScanNumber = m[2]
+						}
+					} else {
+						scoutImagesTotal += imgs
 					}
-					if m[2] != "" && rec.ScanNumber == "" {
-						rec.ScanNumber = m[2]
-					}
-				} else {
-					scoutImagesTotal += imgs
 				}
 			}
 		}
@@ -672,13 +764,15 @@ func parseSingleBlock(srID string, lines []string) GELogRecord {
 	}
 
 	// 3. Contadores de adquisición (No of Successful Scan / Failed Scan)
-	if m := reMRScanCounters.FindStringSubmatch(rec.Message); len(m) > 2 {
-		rec.ModalityTag = "MRI"
-		rec.MRICategory = "SCAN_COUNTERS"
-		succ, _ := strconv.Atoi(m[1])
-		fail, _ := strconv.Atoi(m[2])
-		rec.SuccessfulScans = &succ
-		rec.FailedScans = &fail
+	if strings.Contains(rec.Message, "Successful Scan") {
+		if m := reMRScanCounters.FindStringSubmatch(rec.Message); len(m) > 2 {
+			rec.ModalityTag = "MRI"
+			rec.MRICategory = "SCAN_COUNTERS"
+			succ, _ := strconv.Atoi(m[1])
+			fail, _ := strconv.Atoi(m[2])
+			rec.SuccessfulScans = &succ
+			rec.FailedScans = &fail
+		}
 	}
 
 	// 4. Arranque del sistema o modo servicio
@@ -718,6 +812,7 @@ func inferScanMode(scanType string) string {
 }
 
 // extractClinicalEvidenceFromMessage extrae métricas clínicas/mecánicas del cuerpo del mensaje (US-02).
+// Optimizado en US-16 con guardas rápidas sin asignaciones antes de invocar expresiones regulares.
 func extractClinicalEvidenceFromMessage(rec *GELogRecord) {
 	msg := rec.Message
 	if msg == "" {
@@ -725,7 +820,7 @@ func extractClinicalEvidenceFromMessage(rec *GELogRecord) {
 	}
 
 	// 1. Triple Exam/Series/Scan de respaldo si aparece dentro del mensaje
-	if rec.ExamSeriesScan == "" {
+	if rec.ExamSeriesScan == "" && strings.Contains(msg, "/") {
 		if m := reGenericTriple.FindStringSubmatch(msg); len(m) > 3 {
 			if m[1] != "0" || m[2] != "0" || m[3] != "0" {
 				rec.ExamNumber = m[1]
@@ -738,54 +833,67 @@ func extractClinicalEvidenceFromMessage(rec *GELogRecord) {
 
 	// 2. Canal de embrague o canal genérico (ej. "Cradle clutch line forward 2 is disconnected.")
 	if rec.Channel == "" {
-		if m := reClutchChannel.FindStringSubmatch(msg); len(m) > 1 {
-			rec.Channel = m[1]
-		} else if m := reGenericChannel.FindStringSubmatch(msg); len(m) > 1 {
-			rec.Channel = m[1]
+		if containsFoldASCII(msg, "clutch line") {
+			if m := reClutchChannel.FindStringSubmatch(msg); len(m) > 1 {
+				rec.Channel = m[1]
+			}
+		} else if containsFoldASCII(msg, "channel") || containsFoldASCII(msg, "canal") || containsFoldASCII(msg, "ch ") || containsFoldASCII(msg, "ch:") {
+			if m := reGenericChannel.FindStringSubmatch(msg); len(m) > 1 {
+				rec.Channel = m[1]
+			}
 		}
 	}
 
 	// 3. Evidencia de colimador / Filtro B (motor, encoder, objetivo)
-	if m := reMotorPos.FindStringSubmatch(msg); len(m) > 1 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			rec.MotorPosition = &v
+	if containsFoldASCII(msg, "motor") {
+		if m := reMotorPos.FindStringSubmatch(msg); len(m) > 1 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				rec.MotorPosition = &v
+			}
 		}
 	}
-	if m := reEncoderPos.FindStringSubmatch(msg); len(m) > 1 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			rec.EncoderPosition = &v
+	if containsFoldASCII(msg, "encoder") {
+		if m := reEncoderPos.FindStringSubmatch(msg); len(m) > 1 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				rec.EncoderPosition = &v
+			}
 		}
 	}
-	if m := reTargetPos.FindStringSubmatch(msg); len(m) > 1 {
-		if v, err := strconv.Atoi(m[1]); err == nil {
-			rec.TargetPosition = &v
+	if containsFoldASCII(msg, "target") || containsFoldASCII(msg, "commanded") || containsFoldASCII(msg, "cmd") ||
+		containsFoldASCII(msg, "desired") || containsFoldASCII(msg, "goal") || containsFoldASCII(msg, "objetivo") {
+		if m := reTargetPos.FindStringSubmatch(msg); len(m) > 1 {
+			if v, err := strconv.Atoi(m[1]); err == nil {
+				rec.TargetPosition = &v
+			}
 		}
 	}
 
 	// 4. Evidencia de reserva / asignación de imágenes (bytes, imágenes solicitadas y asignadas)
-	if m := reAllocBytes.FindStringSubmatch(msg); len(m) > 1 {
-		if b, err := strconv.ParseInt(m[1], 10, 64); err == nil {
-			rec.RequestedBytes = &b
+	if containsFoldASCII(msg, "image space") {
+		if m := reAllocBytes.FindStringSubmatch(msg); len(m) > 1 {
+			if b, err := strconv.ParseInt(m[1], 10, 64); err == nil {
+				rec.RequestedBytes = &b
+			}
 		}
-	}
-	if m := reAllocImages.FindStringSubmatch(msg); len(m) > 2 {
-		if req, err := strconv.Atoi(m[1]); err == nil {
-			rec.RequestedImages = &req
-		}
-		if alloc, err := strconv.Atoi(m[2]); err == nil {
-			rec.AllocatedImages = &alloc
+		if m := reAllocImages.FindStringSubmatch(msg); len(m) > 2 {
+			if req, err := strconv.Atoi(m[1]); err == nil {
+				rec.RequestedImages = &req
+			}
+			if alloc, err := strconv.Atoi(m[2]); err == nil {
+				rec.AllocatedImages = &alloc
+			}
 		}
 	}
 
 	// 5. Imágenes helicoidales / completadas si aparecen en narrativa
-	if rec.CompletedImages == nil {
+	if rec.CompletedImages == nil && containsFoldASCII(msg, "image") {
 		if m := reHelicalImages.FindStringSubmatch(msg); len(m) > 1 {
 			if n, err := strconv.Atoi(m[1]); err == nil {
 				rec.CompletedImages = &n
 			}
 		}
 	}
-	if rec.ScanMode == "" && strings.Contains(strings.ToLower(msg), "helical") {
+	if rec.ScanMode == "" && containsFoldASCII(msg, "helical") {
 		rec.ScanMode = "Helical"
 	}
 }

@@ -7,35 +7,22 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"mitfv2/internal/database"
 	"mitfv2/internal/parser"
 	"mitfv2/internal/sshclient"
+	"mitfv2/services"
 )
 
 // Constante con el nombre del archivo de logs por defecto
 const GesysCT99LogFile = "gesys_ct99.log"
-
-// parsedLogCacheEntry almacena en memoria el archivo parseado con TTL corto para navegación y filtrado fluido (US-14).
-type parsedLogCacheEntry struct {
-	records      []parser.GELogRecord
-	fileMeta     parser.FileTraceMeta
-	alarmSummary parser.AlarmCategoryCounts
-	mriStats     *parser.MRILogStats
-	expiresAt    time.Time
-}
-
-const parsedLogCacheTTL = 30 * time.Second
 
 // LogHandler maneja las peticiones HTTP relacionadas con logs y SSH.
 type LogHandler struct {
 	client     *sshclient.SSHClient
 	repo       *database.DBRepository
 	logStorage *database.LogStorageRepository
-	cacheMu    sync.RWMutex
-	parseCache map[string]parsedLogCacheEntry
+	cache      *services.SharedLogCache
 }
 
 // NewLogHandler instancia el handler con el cliente SSH y repositorio de configuraciones opcional.
@@ -48,7 +35,7 @@ func NewLogHandler(client *sshclient.SSHClient, repo *database.DBRepository) *Lo
 		client:     client,
 		repo:       repo,
 		logStorage: storage,
-		parseCache: make(map[string]parsedLogCacheEntry),
+		cache:      services.DefaultSharedLogCache(),
 	}
 }
 
@@ -140,101 +127,103 @@ func (h *LogHandler) GetLogsHandler(w http.ResponseWriter, r *http.Request) {
 
 	forceRefresh := strings.EqualFold(r.URL.Query().Get("refresh"), "1") ||
 		strings.EqualFold(r.URL.Query().Get("refresh"), "true")
-	cacheKey := fmt.Sprintf("%s:%d:%s:%s:%d", target.SSHHost, target.SSHPort, target.RemoteLogPath, targetFile, lines)
+	cacheKey := services.BuildLogCacheKey(target.SSHHost, target.SSHPort, target.RemoteLogPath, targetFile, lines)
 
-	var records []parser.GELogRecord
-	var fileMeta parser.FileTraceMeta
-	var alarmSummary parser.AlarmCategoryCounts
-	var mriStats *parser.MRILogStats
-	cacheHit := false
-
-	if !forceRefresh && h.parseCache != nil {
-		h.cacheMu.RLock()
-		if entry, ok := h.parseCache[cacheKey]; ok && time.Now().Before(entry.expiresAt) {
-			records = entry.records
-			fileMeta = entry.fileMeta
-			alarmSummary = entry.alarmSummary
-			mriStats = entry.mriStats
-			cacheHit = true
-		}
-		h.cacheMu.RUnlock()
+	cache := h.cache
+	if cache == nil {
+		cache = services.DefaultSharedLogCache()
 	}
 
-	if !cacheHit {
+	entry, cacheHit, err := cache.GetOrLoadParsed(cacheKey, forceRefresh, func(stale *services.CachedParsedLog) (*services.CachedParsedLog, error) {
+		// Revalidación rápida por mtime:size si había caché vencida (US-16)
+		var remoteFP string
+		if lines == 0 && stale != nil && stale.RemoteFingerprint != "" {
+			if fp, fpErr := client.GetRemoteFileFingerprint(targetFile); fpErr == nil && fp != "" {
+				remoteFP = fp
+				if fp == stale.RemoteFingerprint {
+					return stale, nil
+				}
+			}
+		}
+
 		var content string
+		var readErr error
 		if lines > 0 {
-			content, err = client.ReadLogFile(targetFile, lines)
+			content, readErr = client.ReadLogFile(targetFile, lines)
 		} else {
-			content, err = client.ReadFullLogFile(targetFile)
+			content, readErr = client.ReadFullLogFile(targetFile)
 		}
-		if err != nil {
-			sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
-				"error": fmt.Sprintf("Error al leer archivo de log %s: %v", targetFile, err),
-				"data":  []parser.GELogRecord{},
-				"pagination": parser.PaginationMeta{
-					TotalRecords: 0,
-					CurrentPage:  filterOpts.Page,
-					Limit:        filterOpts.Limit,
-					TotalPages:   0,
-					HasNext:      false,
-					HasPrev:      false,
-				},
-			})
-			return
+		if readErr != nil {
+			return nil, fmt.Errorf("Error al leer archivo de log %s: %w", targetFile, readErr)
 		}
 
-		records, fileMeta, alarmSummary, err = parser.ParseCT99WithMeta(content, targetFile, 0)
-		if err != nil {
-			sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
-				"error": fmt.Sprintf("Error parseando contenido de log: %v", err),
-				"data":  []parser.GELogRecord{},
-				"pagination": parser.PaginationMeta{
-					TotalRecords: 0,
-					CurrentPage:  filterOpts.Page,
-					Limit:        filterOpts.Limit,
-					TotalPages:   0,
-					HasNext:      false,
-					HasPrev:      false,
-				},
-			})
-			return
+		if lines == 0 && remoteFP == "" {
+			if fp, fpErr := client.GetRemoteFileFingerprint(targetFile); fpErr == nil {
+				remoteFP = fp
+			}
 		}
 
-		// Persistir los logs parseados en PostgreSQL evitando duplicados y actualizando auditoría de sincronización
-		if h.logStorage != nil && len(records) > 0 {
+		recs, meta, summary, parseErr := parser.ParseCT99WithMeta(content, targetFile, 0)
+		if parseErr != nil {
+			return nil, fmt.Errorf("Error parseando contenido de log: %w", parseErr)
+		}
+
+		// Persistir en PostgreSQL en lotes multi-fila omitiendo si el SHA-256 ya está sincronizado (US-16)
+		if h.logStorage != nil && len(recs) > 0 {
 			var sID int64 = 1
 			if serverCfg != nil && serverCfg.ID > 0 {
 				sID = serverCfg.ID
 			}
-			go func(id int64, recs []parser.GELogRecord, file, rawContent, checksum string, linesRead int) {
-				newInserted, _ := h.logStorage.SaveParsedLogs(id, recs)
-				_ = h.logStorage.RecordFileSyncStatus(id, file, "", fmt.Sprintf("%d bytes", len(rawContent)), "", checksum, linesRead, len(recs), newInserted)
-			}(sID, records, targetFile, content, fileMeta.FileSHA256, lines)
+			recsCopy := append([]parser.GELogRecord(nil), recs...)
+			go func(id int64, batch []parser.GELogRecord, file, fileSize, checksum string, linesRead int) {
+				_, _, _ = h.logStorage.SaveParsedLogsIfChanged(id, file, fileSize, checksum, linesRead, batch)
+			}(sID, recsCopy, targetFile, fmt.Sprintf("%d bytes", len(content)), meta.FileSHA256, lines)
 		}
 
-		// Estadísticas de eventos MRI (antes de filtrar para mostrar totales globales del archivo)
+		var statsPtr *parser.MRILogStats
 		if isMRITarget || strings.Contains(targetFile, "gesys_lx-mr") {
-			stats := parser.ComputeMRILogStats(records)
-			mriStats = &stats
-			// Ordenar más recientes primero para diagnóstico inmediato
-			for i, j := 0, len(records)-1; i < j; i, j = i+1, j-1 {
-				records[i], records[j] = records[j], records[i]
+			stats := parser.ComputeMRILogStats(recs)
+			statsPtr = &stats
+			for i, j := 0, len(recs)-1; i < j; i, j = i+1, j-1 {
+				recs[i], recs[j] = recs[j], recs[i]
 			}
 		}
 
-		h.cacheMu.Lock()
-		if h.parseCache == nil {
-			h.parseCache = make(map[string]parsedLogCacheEntry)
-		}
-		h.parseCache[cacheKey] = parsedLogCacheEntry{
-			records:      records,
-			fileMeta:     fileMeta,
-			alarmSummary: alarmSummary,
-			mriStats:     mriStats,
-			expiresAt:    time.Now().Add(parsedLogCacheTTL),
-		}
-		h.cacheMu.Unlock()
+		return &services.CachedParsedLog{
+			Records:           recs,
+			FileMeta:          meta,
+			AlarmSummary:      summary,
+			MRIStats:          statsPtr,
+			RawSizeBytes:      len(content),
+			RemoteFingerprint: remoteFP,
+		}, nil
+	})
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{
+			"error": err.Error(),
+			"data":  []parser.GELogRecord{},
+			"pagination": parser.PaginationMeta{
+				TotalRecords: 0,
+				CurrentPage:  filterOpts.Page,
+				Limit:        filterOpts.Limit,
+				TotalPages:   0,
+				HasNext:      false,
+				HasPrev:      false,
+			},
+		})
+		return
 	}
+
+	if cacheHit {
+		w.Header().Set("X-Cache", "HIT")
+	} else {
+		w.Header().Set("X-Cache", "MISS")
+	}
+
+	records := entry.Records
+	fileMeta := entry.FileMeta
+	alarmSummary := entry.AlarmSummary
+	mriStats := entry.MRIStats
 
 	// 1. Aplicar filtros en memoria
 	filtered := parser.ApplyFilters(records, filterOpts)

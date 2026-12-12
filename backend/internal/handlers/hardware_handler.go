@@ -26,6 +26,7 @@ type HardwareHandler struct {
 	client     *sshclient.SSHClient
 	repo       *database.DBRepository
 	logStorage *database.LogStorageRepository
+	cache      *services.SharedLogCache
 }
 
 // NewHardwareHandler crea una instancia del handler de hardware con soporte multi-servidor opcional.
@@ -38,6 +39,7 @@ func NewHardwareHandler(client *sshclient.SSHClient, repo *database.DBRepository
 		client:     client,
 		repo:       repo,
 		logStorage: storage,
+		cache:      services.DefaultSharedLogCache(),
 	}
 }
 
@@ -80,26 +82,53 @@ func (h *HardwareHandler) getClientForRequest(r *http.Request) (*sshclient.SSHCl
 	return h.client, nil, nil
 }
 
-// loadRecords obtiene y procesa los registros de gesys_ct99.log usando el cliente SSH especificado.
+// loadRecords obtiene y procesa los registros de gesys_ct99.log usando la caché compartida (US-16).
 func (h *HardwareHandler) loadRecords(client *sshclient.SSHClient, lines int) ([]services.LogEntry, error) {
-	content, err := client.ReadLogFile(GesysCT99LogFile, lines)
+	target := client.GetTarget()
+	cache := h.cache
+	if cache == nil {
+		cache = services.DefaultSharedLogCache()
+	}
+
+	// Si ya tenemos el archivo completo en caché compartida y solicitan líneas recientes, reutilizar sin SSH (US-16)
+	fullKey := services.BuildLogCacheKey(target.SSHHost, target.SSHPort, target.RemoteLogPath, GesysCT99LogFile, 0)
+	if fullHit, ok := cache.GetParsed(fullKey); ok && len(fullHit.Records) > 0 {
+		return fullHit.Records, nil
+	}
+
+	cacheKey := services.BuildLogCacheKey(target.SSHHost, target.SSHPort, target.RemoteLogPath, GesysCT99LogFile, lines)
+	entry, _, err := cache.GetOrLoadParsed(cacheKey, false, func(_ *services.CachedParsedLog) (*services.CachedParsedLog, error) {
+		content, readErr := client.ReadLogFile(GesysCT99LogFile, lines)
+		if readErr != nil {
+			return nil, readErr
+		}
+		records, meta, summary, parseErr := parser.ParseCT99WithMeta(content, GesysCT99LogFile, 0)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		if h.logStorage != nil && len(records) > 0 {
+			var sID int64 = 1
+			if h.repo != nil {
+				if active, _ := h.repo.GetActive(); active != nil && active.SSHHost == target.SSHHost {
+					sID = active.ID
+				}
+			}
+			recsCopy := append([]parser.GELogRecord(nil), records...)
+			go func(id int64, recs []parser.GELogRecord, fileSize, checksum string, linesRead int) {
+				_, _, _ = h.logStorage.SaveParsedLogsIfChanged(id, GesysCT99LogFile, fileSize, checksum, linesRead, recs)
+			}(sID, recsCopy, fmt.Sprintf("%d bytes", len(content)), meta.FileSHA256, lines)
+		}
+		return &services.CachedParsedLog{
+			Records:      records,
+			FileMeta:     meta,
+			AlarmSummary: summary,
+			RawSizeBytes: len(content),
+		}, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	records, err := parser.ParseCT99String(content, 0)
-	if err == nil && h.logStorage != nil && len(records) > 0 {
-		target := client.GetTarget()
-		var sID int64 = 1
-		if h.repo != nil {
-			if active, _ := h.repo.GetActive(); active != nil && active.SSHHost == target.SSHHost {
-				sID = active.ID
-			}
-		}
-		go func(id int64, recs []parser.GELogRecord) {
-			_, _ = h.logStorage.SaveParsedLogs(id, recs)
-		}(sID, records)
-	}
-	return records, err
+	return entry.Records, nil
 }
 
 // fetchTelemetry ejecuta una extracción directa y rápida de la telemetría en gesys_ct99.log
@@ -247,8 +276,8 @@ func (h *HardwareHandler) InteractiveMapHandler(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	tube, gantry, _ := h.fetchTelemetry(client)
 	records, _ := h.loadRecords(client, 1000)
+	tube, gantry, _ := h.fetchTelemetry(client)
 
 	systemStatus, components := services.BuildInteractiveMap(records, tube, gantry)
 
@@ -626,20 +655,92 @@ func (h *HardwareHandler) CTDiagnosticsSummaryHandler(w http.ResponseWriter, r *
 		}
 	}
 
-	content, err := client.ReadFullLogFile(targetFile)
+	forceRefresh := strings.EqualFold(r.URL.Query().Get("refresh"), "1") ||
+		strings.EqualFold(r.URL.Query().Get("refresh"), "true")
+
+	target := client.GetTarget()
+	cache := h.cache
+	if cache == nil {
+		cache = services.DefaultSharedLogCache()
+	}
+	logCacheKey := services.BuildLogCacheKey(target.SSHHost, target.SSHPort, target.RemoteLogPath, targetFile, 0)
+
+	entry, logCacheHit, err := cache.GetOrLoadParsed(logCacheKey, forceRefresh, func(stale *services.CachedParsedLog) (*services.CachedParsedLog, error) {
+		var remoteFP string
+		if stale != nil && stale.RemoteFingerprint != "" {
+			if fp, fpErr := client.GetRemoteFileFingerprint(targetFile); fpErr == nil && fp != "" {
+				remoteFP = fp
+				if fp == stale.RemoteFingerprint {
+					return stale, nil
+				}
+			}
+		}
+
+		content, readErr := client.ReadFullLogFile(targetFile)
+		if readErr != nil {
+			return nil, fmt.Errorf("Error leyendo %s para diagnóstico CT: %w", targetFile, readErr)
+		}
+		if remoteFP == "" {
+			if fp, fpErr := client.GetRemoteFileFingerprint(targetFile); fpErr == nil {
+				remoteFP = fp
+			}
+		}
+
+		recs, meta, summary, parseErr := parser.ParseCT99WithMeta(content, targetFile, 0)
+		if parseErr != nil {
+			return nil, fmt.Errorf("Error parseando %s para diagnóstico CT: %w", targetFile, parseErr)
+		}
+
+		if h.logStorage != nil && len(recs) > 0 {
+			var sID int64 = 1
+			if serverCfg != nil && serverCfg.ID > 0 {
+				sID = serverCfg.ID
+			}
+			recsCopy := append([]parser.GELogRecord(nil), recs...)
+			go func(id int64, batch []parser.GELogRecord, file, fileSize, checksum string) {
+				_, _, _ = h.logStorage.SaveParsedLogsIfChanged(id, file, fileSize, checksum, 0, batch)
+			}(sID, recsCopy, targetFile, fmt.Sprintf("%d bytes", len(content)), meta.FileSHA256)
+		}
+
+		return &services.CachedParsedLog{
+			Records:           recs,
+			FileMeta:          meta,
+			AlarmSummary:      summary,
+			RawSizeBytes:      len(content),
+			RemoteFingerprint: remoteFP,
+		}, nil
+	})
 	if err != nil {
-		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error leyendo %s para diagnóstico CT: %v", targetFile, err))
+		sendError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
-	report, err := services.AnalyzeCT99Diagnostics(content, targetFile, thresholds)
-	if err != nil {
-		sendError(w, http.StatusInternalServerError, fmt.Sprintf("Error ejecutando diagnóstico CT99: %v", err))
-		return
+	diagCacheKey := services.BuildDiagnosticCacheKey(logCacheKey, entry.FileMeta.FileSHA256, thresholds)
+	var report *services.CTDiagnosticReport
+	diagCacheHit := false
+	if !forceRefresh {
+		if cachedReport, ok := cache.GetDiagnostic(diagCacheKey); ok {
+			report = cachedReport
+			diagCacheHit = true
+		}
 	}
 
-	report.ServerInfo = buildServerInfo(client, serverCfg)
-	sendJSON(w, http.StatusOK, report)
+	if report == nil {
+		report = services.AnalyzeCT99DiagnosticsFromRecords(entry.Records, entry.FileMeta, entry.AlarmSummary, thresholds)
+		cache.SetDiagnostic(diagCacheKey, report)
+	}
+
+	if logCacheHit && diagCacheHit {
+		w.Header().Set("X-Cache", "HIT")
+	} else if logCacheHit {
+		w.Header().Set("X-Cache", "PARTIAL-HIT")
+	} else {
+		w.Header().Set("X-Cache", "MISS")
+	}
+
+	reportCopy := *report
+	reportCopy.ServerInfo = buildServerInfo(client, serverCfg)
+	sendJSON(w, http.StatusOK, &reportCopy)
 }
 
 // CTManualReferencesHandler expone la base versionada de referencias técnicas GE y umbrales del motor CT (US-10).
