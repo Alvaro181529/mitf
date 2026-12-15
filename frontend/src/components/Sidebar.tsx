@@ -1,6 +1,6 @@
 "use client"
 
-import React from "react"
+import React, { useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useApp } from "@/context/AppContext"
@@ -8,6 +8,7 @@ import {
   HeartPulse,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   ShieldCheck,
   ShieldAlert,
   Database,
@@ -38,6 +39,17 @@ export function Sidebar() {
     activeModality,
     setActiveModality,
   } = useApp()
+
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
+    "/diagnostics": true,
+  })
+
+  const toggleGroup = (href: string) => {
+    setExpandedGroups((prev) => ({
+      ...prev,
+      [href]: !(prev[href] ?? false),
+    }))
+  }
 
   // Determinar servidor mostrado
   const currentConfig = selectedServerId
@@ -297,10 +309,16 @@ export function Sidebar() {
             )}
             {currentModalityConfig.navItems.map((item) => {
               const Icon = item.icon
-              const isActive =
-                item.href === "/"
-                  ? pathname === "/" || pathname === "/hardware"
-                  : pathname === item.href
+              const hasChildren = Boolean(item.children && item.children.length > 0)
+              const isAnyChildActive = Boolean(
+                hasChildren &&
+                  item.children?.some((child) => pathname === child.href)
+              )
+              const isActive = hasChildren
+                ? isAnyChildActive || pathname?.startsWith(`${item.href}/`)
+                : item.href === "/"
+                ? pathname === "/" || pathname === "/hardware"
+                : pathname === item.href
 
               const activeColorClass =
                 effectiveModality === "MRI"
@@ -309,6 +327,93 @@ export function Sidebar() {
 
               const textIconActiveClass =
                 effectiveModality === "MRI" ? "text-purple-400" : "text-cyan-400"
+
+              // Elemento con submenú desplegable (dropdown)
+              if (hasChildren && item.children) {
+                const isOpen = expandedGroups[item.href] ?? isActive
+
+                if (sidebarCollapsed) {
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      onClick={() => setMobileMenuOpen(false)}
+                      className={`group flex items-center justify-center px-2 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 border ${
+                        isActive
+                          ? `${activeColorClass} shadow-sm font-semibold`
+                          : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+                      }`}
+                      title={item.label}
+                    >
+                      <Icon
+                        className={`h-4 w-4 shrink-0 transition-colors ${
+                          isActive ? textIconActiveClass : "text-slate-400 group-hover:text-slate-200"
+                        }`}
+                      />
+                    </Link>
+                  )
+                }
+
+                return (
+                  <div key={item.href} className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleGroup(item.href)}
+                      aria-expanded={isOpen}
+                      className={`w-full group flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 border ${
+                        isActive
+                          ? `${activeColorClass} shadow-sm font-semibold`
+                          : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 transition-colors ${
+                            isActive ? textIconActiveClass : "text-slate-400 group-hover:text-slate-200"
+                          }`}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                      <ChevronDown
+                        className={`h-3.5 w-3.5 shrink-0 transition-transform duration-200 ${
+                          isOpen ? "rotate-180 text-cyan-300" : "text-slate-500 group-hover:text-slate-300"
+                        }`}
+                      />
+                    </button>
+
+                    {isOpen && (
+                      <div className="ml-4 pl-2.5 border-l border-slate-800/90 space-y-0.5 py-0.5">
+                        {item.children.map((child) => {
+                          const ChildIcon = child.icon
+                          const isChildActive = pathname === child.href
+                          return (
+                            <Link
+                              key={child.href}
+                              href={child.href}
+                              onClick={() => setMobileMenuOpen(false)}
+                              title={child.description}
+                              className={`group flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-[11px] transition-all duration-150 border ${
+                                isChildActive
+                                  ? "bg-cyan-950/60 text-cyan-200 border-cyan-500/40 font-semibold shadow-sm"
+                                  : "border-transparent text-slate-400 hover:text-slate-200 hover:bg-slate-900/80"
+                              }`}
+                            >
+                              <ChildIcon
+                                className={`h-3.5 w-3.5 shrink-0 transition-colors ${
+                                  isChildActive
+                                    ? "text-cyan-400"
+                                    : "text-slate-500 group-hover:text-slate-300"
+                                }`}
+                              />
+                              <span className="truncate">{child.label}</span>
+                            </Link>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )
+              }
 
               return (
                 <Link

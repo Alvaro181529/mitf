@@ -106,7 +106,7 @@ const ALARM_CATEGORY_LABELS: Record<string, string> = {
   MAJOR: "Mayor",
   MINOR: "Menor",
   WARNING: "Advertencia",
-  INFO: "Info Operativo",
+  INFO: "Informativo",
 }
 
 function useDebouncedValue<T>(value: T, delayMs: number): T {
@@ -839,7 +839,7 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
           <p className="text-sm text-slate-400 mt-1">
             {isMRIView
               ? "Análisis de eventos Ermes MRI: Fallos de bias de multicoil (open circuit), controladores de prescan, interlocks de camilla y contadores de adquisición"
-              : "Filtros en vivo por categoría de alarma, código Ermes y estudio (US-14), con explorador de trazabilidad forense línea por línea SR..EN (US-13)"}
+              : "Filtros en vivo por categoría de alarma, código Ermes e identificador de estudio con inspección del registro original SR..EN"}
           </p>
           {mriStats?.last_software_version && (
             <div className="flex flex-wrap items-center gap-2 mt-2 font-mono text-[11px] text-slate-400">
@@ -1073,7 +1073,7 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-mono text-[11px] uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
             <Filter className="w-3.5 h-3.5 text-cyan-400" />
-            Filtros en vivo (US-14)
+            Filtros de Búsqueda en Vivo
           </span>
           <div className="flex items-center gap-2 font-mono text-[11px] text-slate-400">
             {isRefreshing && (
@@ -1125,12 +1125,12 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
                   className="bg-slate-950/60 text-xs"
                 >
                   <option value="">Todas las Categorías</option>
-                  <option value="ALARMS">Solo Alarmas (Sin Info)</option>
+                  <option value="ALARMS">Solo Alarmas (Sin Informativo)</option>
                   <option value="CRITICAL">Crítica</option>
                   <option value="MAJOR">Mayor</option>
                   <option value="MINOR">Menor</option>
-                  <option value="WARNING">Advertencia (Warning)</option>
-                  <option value="INFO">Info Operativo</option>
+                  <option value="WARNING">Advertencia</option>
+                  <option value="INFO">Informativo</option>
                 </Select>
               </div>
 

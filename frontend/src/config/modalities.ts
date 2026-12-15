@@ -18,7 +18,11 @@ import {
   Cpu,
   Bug,
   Stethoscope,
-  LucideIcon 
+  LayoutDashboard,
+  Layers,
+  Table2,
+  BookOpen,
+  LucideIcon
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
 
@@ -28,6 +32,7 @@ export interface NavItemConfig {
   shortLabel: string
   icon: LucideIcon
   description: string
+  children?: NavItemConfig[]
 }
 
 export interface ModalityDefinition {
@@ -95,17 +100,54 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
       },
       {
         href: "/diagnostics",
-        label: "Resumen Ejecutivo CT",
-        shortLabel: "Resumen CT",
+        label: "Diagnóstico CT",
+        shortLabel: "Diagnóstico CT",
         icon: Stethoscope,
-        description: "Hoja Ejecutiva, KPIs US-11, 5 casos y refs GE (US-04..US-12)",
+        description: "Resumen ejecutivo, casos correlacionados, falsos positivos y referencias GE",
+        children: [
+          {
+            href: "/diagnostics",
+            label: "Resumen Ejecutivo",
+            shortLabel: "Resumen",
+            icon: LayoutDashboard,
+            description: "Auditoría del archivo, indicadores por categoría e incidentes agrupados",
+          },
+          {
+            href: "/diagnostics/cases",
+            label: "Casos Clínicos (1–4)",
+            shortLabel: "Casos 1–4",
+            icon: Layers,
+            description: "PDU/JEDI, Mesa/Embrague, Filtro B y Reserva de Imágenes",
+          },
+          {
+            href: "/diagnostics/false-positives",
+            label: "Falsos Positivos",
+            shortLabel: "Falsos Positivos",
+            icon: ShieldCheck,
+            description: "Paros manuales del operador y estudios finalizados con éxito",
+          },
+          {
+            href: "/diagnostics/raw-counts",
+            label: "Conteo Bruto Ermes",
+            shortLabel: "Conteo Bruto",
+            icon: Table2,
+            description: "Distribución exacta de códigos Ermes sin deduplicar",
+          },
+          {
+            href: "/diagnostics/references",
+            label: "Referencias Técnicas GE",
+            shortLabel: "Referencias GE",
+            icon: BookOpen,
+            description: "Manual GE 5866660-8EN Rev. 30 y parámetros de análisis",
+          },
+        ],
       },
       {
         href: "/logs",
-        label: "Visor de Logs & Trazabilidad",
+        label: "Visor de Registros",
         shortLabel: "Logs Ermes",
         icon: FileText,
-        description: "Filtros por categoría, estudio y código Ermes + trazabilidad SR..EN (US-13/US-14)",
+        description: "Filtros por categoría, estudio y código Ermes con trazabilidad al log original",
       },
       {
         href: "/telemetry",

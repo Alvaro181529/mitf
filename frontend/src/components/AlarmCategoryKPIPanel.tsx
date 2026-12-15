@@ -59,8 +59,8 @@ export function AlarmCategoryKPIPanel({
   activeCategory,
   onSelectCategory,
   onOpenInLogs,
-  title = "US-11 · Panel de Indicadores y Distribución por Categoría de Alarma",
-  subtitle = "Haz clic en cualquier tarjeta, segmento del donut o barra para filtrar en tiempo real",
+  title = "Indicadores y Distribución por Categoría de Alarma",
+  subtitle = "Selecciona cualquier tarjeta, segmento del gráfico circular o barra para filtrar los eventos en tiempo real",
 }: AlarmCategoryKPIPanelProps) {
   const [includeInfoInChart, setIncludeInfoInChart] = useState(false)
 
@@ -123,8 +123,8 @@ export function AlarmCategoryKPIPanel({
       {
         key: "WARNING",
         label: "Advertencias",
-        shortLabel: "Warnings",
-        description: "Embrague Pri/Soft · STOP operador · Avisos",
+        shortLabel: "Advertencias",
+        description: "Embrague Pri/Soft · Paro operador · Avisos",
         count: alarmSummary.warning || 0,
         strokeColor: "#38bdf8", // sky-400 (Azul/Amarillo diferenciado de Ámbar)
         barBgClass: "bg-gradient-to-r from-sky-400 to-yellow-400",
@@ -159,7 +159,7 @@ export function AlarmCategoryKPIPanel({
     if (includeInfoInChart) {
       base.push({
         key: "INFO",
-        label: "Info Operativo",
+        label: "Informativo",
         count: infoCount,
         strokeColor: "#64748b",
         barBgClass: "bg-slate-500",
@@ -229,7 +229,7 @@ export function AlarmCategoryKPIPanel({
     }
     if (activeCategory === "INFO") {
       return {
-        label: "Info Operativo",
+        label: "Informativo",
         value: infoCount.toLocaleString(),
         sub: `${pctText(infoCount, totalRecords)} del log`,
         colorClass: "text-slate-300",
@@ -263,9 +263,9 @@ export function AlarmCategoryKPIPanel({
       case "WARNING":
         return "Advertencias (Azul/Amarillo)"
       case "INFO":
-        return "Info Operativo"
+        return "Informativo"
       case "ALARMS":
-        return "Todas las Alarmas (sin Info)"
+        return "Todas las Alarmas (sin Informativo)"
       default:
         return ""
     }
@@ -421,7 +421,7 @@ export function AlarmCategoryKPIPanel({
                 className="h-7 px-2.5 text-[11px] font-mono gap-1.5 border-cyan-800/70 text-cyan-300 hover:bg-cyan-950/40"
               >
                 <ExternalLink className="w-3 h-3" />
-                {activeCategory ? `Ver ${activeCategoryLabel} en /logs` : "Abrir en Visor /logs"}
+                {activeCategory ? `Ver ${activeCategoryLabel} en Registros` : "Abrir en Visor de Registros"}
               </Button>
             )}
           </div>

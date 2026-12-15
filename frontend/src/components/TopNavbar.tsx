@@ -130,10 +130,34 @@ export function TopNavbar() {
         desc: "Monitoreo de Tubo RX, Gantry y Subsistemas TSM",
       }
     }
+    if (pathname === "/diagnostics/cases") {
+      return {
+        title: "Diagnóstico CT99 · Casos Clínicos y Técnicos",
+        desc: "Análisis correlacionado de Cascada PDU/JEDI, Mesa/Embrague, Filtro B y Reserva de Imágenes",
+      }
+    }
+    if (pathname === "/diagnostics/false-positives") {
+      return {
+        title: "Diagnóstico CT99 · Control de Falsos Positivos",
+        desc: "Separación de paros manuales del operador y registro de estudios finalizados con éxito",
+      }
+    }
+    if (pathname === "/diagnostics/raw-counts") {
+      return {
+        title: "Diagnóstico CT99 · Conteo Bruto por Código Ermes",
+        desc: "Distribución exacta de eventos sin deduplicar con enlace directo al visor forense",
+      }
+    }
+    if (pathname === "/diagnostics/references") {
+      return {
+        title: "Diagnóstico CT99 · Referencias Técnicas GE",
+        desc: "Catálogo oficial GE 5866660-8EN Rev. 30, parámetros temporales y reglas metodológicas",
+      }
+    }
     if (pathname?.startsWith("/diagnostics")) {
       return {
         title: "Resumen Ejecutivo & Diagnóstico CT99",
-        desc: "Hoja Ejecutiva auditable (US-12), indicadores interactivos por categoría (US-11), 5 casos correlacionados y referencias GE (US-04..US-12)",
+        desc: "Auditoría del archivo fuente, indicadores por categoría e incidentes correlacionados",
       }
     }
     if (pathname?.startsWith("/warmup")) {
@@ -157,7 +181,7 @@ export function TopNavbar() {
     if (pathname?.startsWith("/logs")) {
       return {
         title: "Visor Forense de Registros & Trazabilidad",
-        desc: "Filtros en vivo por categoría, estudio y código Ermes (US-14) con explorador de origen SR..EN (US-13)",
+        desc: "Filtros en vivo por categoría de alarma, estudio y código Ermes con inspección del registro original",
       }
     }
     if (pathname?.startsWith("/telemetry")) {

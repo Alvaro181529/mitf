@@ -331,7 +331,7 @@ function TraceabilityExplorerBody({
         <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 font-mono">
           <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-bold flex items-center gap-1.5">
             <Fingerprint className="w-3.5 h-3.5" />
-            Origen en Archivo Fuente (US-01 / US-13)
+            Origen en Archivo Fuente
           </div>
 
           <div className="space-y-1.5 text-[11px]">
@@ -450,7 +450,7 @@ function TraceabilityExplorerBody({
         <div className="p-3.5 rounded-xl bg-cyan-950/20 border border-cyan-700/40 space-y-2.5 text-xs font-mono">
           <div className="text-[10px] uppercase tracking-wider text-cyan-300 font-bold flex items-center gap-1.5">
             <Stethoscope className="w-3.5 h-3.5" />
-            Datos del Estudio &amp; Evidencia Técnica (US-02)
+            Datos del Estudio y Evidencia Técnica
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -737,10 +737,10 @@ export function TraceabilityExplorerModal({
   const shortSha = fileMeta?.file_sha256 ? `${fileMeta.file_sha256.slice(0, 14)}…` : ""
   const description =
     events.length > 1
-      ? `Explorador de Trazabilidad US-13 · ${events.length} eventos vinculados en ${filename}${
+      ? `Trazabilidad forense · ${events.length} eventos vinculados en ${filename}${
           shortSha ? ` (SHA-256: ${shortSha})` : ""
         }`
-      : `Explorador de Trazabilidad US-13 · ${filename}${shortSha ? ` (SHA-256: ${shortSha})` : ""}`
+      : `Trazabilidad forense · ${filename}${shortSha ? ` (SHA-256: ${shortSha})` : ""}`
 
   // Clave estable para reinicializar el índice activo al abrir un nuevo evento/episodio sin setState en useEffect
   const sessionKey = `${open ? "1" : "0"}-${initialIndex}-${events.length}-${title || ""}-${
