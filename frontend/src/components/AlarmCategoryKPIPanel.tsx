@@ -34,6 +34,7 @@ interface AlarmCategoryKPIPanelProps {
   onOpenInLogs?: (category: string) => void
   title?: string
   subtitle?: string
+  compact?: boolean
 }
 
 interface CategoryVisualConfig {
@@ -61,6 +62,7 @@ export function AlarmCategoryKPIPanel({
   onOpenInLogs,
   title = "Indicadores y Distribución por Categoría de Alarma",
   subtitle = "Selecciona cualquier tarjeta, segmento del gráfico circular o barra para filtrar los eventos en tiempo real",
+  compact = false,
 }: AlarmCategoryKPIPanelProps) {
   const [includeInfoInChart, setIncludeInfoInChart] = useState(false)
 
@@ -387,7 +389,8 @@ export function AlarmCategoryKPIPanel({
         })}
       </div>
 
-      {/* Gráfico de Distribución Interactivo (Donut SVG + Barras Comparativas + Barra Apilada) */}
+      {/* Gráfico de Distribución Interactivo (solo en modo completo; en modo compacto se muestra en /diagnostics) */}
+      {!compact && (
       <Card className="p-4 sm:p-5 bg-slate-900/80 border-slate-800 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -569,6 +572,7 @@ export function AlarmCategoryKPIPanel({
           </div>
         )}
       </Card>
+      )}
     </section>
   )
 }

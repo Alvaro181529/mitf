@@ -10,9 +10,19 @@ const FILES_TTL_MS = 60_000
 
 const reportCache = new Map<string, CacheEntry<CTDiagnosticReport>>()
 const filesCache = new Map<string, CacheEntry<LogFileInfo[]>>()
+const lastSelectedFileMap = new Map<string, string>()
 
 export function getDiagnosticsCacheKey(serverId: number | undefined, file: string): string {
   return `${serverId ?? "default"}:${file || "gesys_ct99.log"}`
+}
+
+export function getLastSelectedCTFile(serverId: number | undefined): string | null {
+  return lastSelectedFileMap.get(String(serverId ?? "default")) || null
+}
+
+export function setLastSelectedCTFile(serverId: number | undefined, file: string): void {
+  if (!file) return
+  lastSelectedFileMap.set(String(serverId ?? "default"), file)
 }
 
 export function getCachedDiagnosticsReport(

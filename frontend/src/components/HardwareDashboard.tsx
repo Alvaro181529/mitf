@@ -18,6 +18,8 @@ import {
   RefreshCw,
   Zap,
   ArrowRight,
+  Stethoscope,
+  FileText,
 } from "lucide-react"
 
 export const TSM_DEFAULT_PROCESSES: Record<number, string[]> = {
@@ -52,7 +54,25 @@ export function HardwareDashboard({ serverId }: HardwareDashboardProps) {
   }
 
   useEffect(() => {
-    loadData()
+    let active = true
+    const run = async () => {
+      try {
+        const res = await fetchHardwareSummary(serverId)
+        if (!active) return
+        setError(null)
+        setData(res.data)
+      } catch (err: unknown) {
+        if (!active) return
+        const msg = err instanceof Error ? err.message : "Error cargando métricas de hardware"
+        setError(msg)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
   }, [serverId])
 
   const getStatusBadge = (status: string) => {
@@ -118,16 +138,25 @@ export function HardwareDashboard({ serverId }: HardwareDashboardProps) {
             Telemetría de Tubo de Rayos X, Gantry y los 5 Subsistemas Físicos TSM
           </p>
         </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={loadData}
-          disabled={loading}
-          className="gap-1.5"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-          Recargar
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/diagnostics"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/40 hover:bg-cyan-950/70 text-cyan-200 text-xs font-medium transition-colors"
+          >
+            <Stethoscope className="h-3.5 w-3.5 text-cyan-400" />
+            Diagnóstico CT
+          </Link>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={loadData}
+            disabled={loading}
+            className="gap-1.5"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
+            Recargar
+          </Button>
+        </div>
       </div>
 
       {/* Tarjetas Principales: Tubo y Gantry */}
@@ -307,12 +336,15 @@ export function HardwareDashboard({ serverId }: HardwareDashboardProps) {
 
                     <div className="text-[10px] text-slate-400 flex flex-wrap gap-1 mt-1">
                       {processes.slice(0, 3).map((p) => (
-                        <span
+                        <Link
                           key={p}
-                          className="bg-slate-900 px-1.5 py-0.5 rounded text-slate-400 border border-slate-800"
+                          href={`/logs?host=${encodeURIComponent(p)}`}
+                          title={`Ver registros de ${p} en el Visor de Registros`}
+                          className="bg-slate-900 hover:bg-cyan-950/70 hover:text-cyan-200 px-1.5 py-0.5 rounded text-slate-400 border border-slate-800 hover:border-cyan-700/60 transition-colors inline-flex items-center gap-1"
                         >
+                          <FileText className="w-2.5 h-2.5 opacity-70" />
                           {p}
-                        </span>
+                        </Link>
                       ))}
                     </div>
                   </div>

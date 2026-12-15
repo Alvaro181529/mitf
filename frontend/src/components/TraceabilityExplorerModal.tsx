@@ -1,15 +1,11 @@
 "use client"
 
 import React, { useState, useEffect, useMemo } from "react"
-import { LogEntry, IncidentEventRef, FileTraceMeta, AlarmCategory } from "@/types"
+import { LogEntry, IncidentEventRef, FileTraceMeta } from "@/types"
 import { Dialog } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
+import { AlarmCategoryBadge } from "@/components/ui/AlarmCategoryBadge"
 import {
-  AlertOctagon,
-  ShieldAlert,
-  AlertTriangle,
-  AlertCircle,
-  Info,
   Fingerprint,
   Clock,
   Stethoscope,
@@ -45,42 +41,6 @@ interface TraceabilityExplorerModalProps {
   onFilterByCode?: (ermesCode: string) => void
   onFilterByExam?: (exam: string) => void
   onAutoFillATREC?: (event: TraceableEvent) => void
-}
-
-function renderCategoryPill(category?: AlarmCategory, label?: string) {
-  const cat = (category || "").toUpperCase()
-  switch (cat) {
-    case "CRITICAL":
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950/90 text-rose-200 border border-rose-500/60 font-mono text-[11px] font-bold">
-          <AlertOctagon className="w-3.5 h-3.5 text-rose-400" /> {label || "Crítica"}
-        </span>
-      )
-    case "MAJOR":
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-orange-950/90 text-orange-200 border border-orange-500/60 font-mono text-[11px] font-bold">
-          <ShieldAlert className="w-3.5 h-3.5 text-orange-400" /> {label || "Mayor"}
-        </span>
-      )
-    case "MINOR":
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-950/90 text-amber-200 border border-amber-500/50 font-mono text-[11px] font-semibold">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-400" /> {label || "Menor"}
-        </span>
-      )
-    case "WARNING":
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-sky-950/85 text-sky-200 border border-sky-400/55 font-mono text-[11px] font-semibold">
-          <AlertCircle className="w-3.5 h-3.5 text-yellow-300" /> {label || "Advertencia"}
-        </span>
-      )
-    default:
-      return (
-        <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-600/60 font-mono text-[11px]">
-          <Info className="w-3.5 h-3.5 text-slate-400" /> {label || "Info"}
-        </span>
-      )
-  }
 }
 
 function formatBytesReadable(bytes?: number) {
@@ -273,7 +233,7 @@ function TraceabilityExplorerBody({
               <Hash className="w-3 h-3" />
               Ermes {ev.ermes_code || "N/A"}
             </span>
-            {renderCategoryPill(ev.alarm_category, ev.alarm_category_label)}
+            <AlarmCategoryBadge category={ev.alarm_category} label={ev.alarm_category_label} size="md" />
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">

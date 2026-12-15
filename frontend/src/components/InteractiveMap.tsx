@@ -1,8 +1,10 @@
 "use client"
 
 import React, { useState, useEffect } from "react"
+import Link from "next/link"
 import { InteractiveMapResponse, InteractiveNodeComponent } from "@/types"
 import { fetchInteractiveMap } from "@/lib/api"
+import { useApp } from "@/context/AppContext"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -19,13 +21,24 @@ import {
   Zap,
   Sliders,
   AlertOctagon,
+  FileText,
+  Wrench,
 } from "lucide-react"
+
+const NODE_DEFAULT_HOST: Record<string, { host: string; subsystemId: number }> = {
+  node_tube_xray: { host: "tubemgr", subsystemId: 1 },
+  node_gantry_rotor: { host: "rotmgr", subsystemId: 2 },
+  node_couch_table: { host: "tgp", subsystemId: 3 },
+  node_das_detector: { host: "dms", subsystemId: 4 },
+  node_estop_console: { host: "gscb", subsystemId: 5 },
+}
 
 interface InteractiveMapProps {
   serverId?: number
 }
 
 export function InteractiveMap({ serverId }: InteractiveMapProps) {
+  const { autoFillAndNavigateToATREC } = useApp()
   const [data, setData] = useState<InteractiveMapResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -46,7 +59,25 @@ export function InteractiveMap({ serverId }: InteractiveMapProps) {
   }
 
   useEffect(() => {
-    loadMapData()
+    let active = true
+    const run = async () => {
+      try {
+        const res = await fetchInteractiveMap(serverId)
+        if (!active) return
+        setError(null)
+        setData(res)
+      } catch (err: unknown) {
+        if (!active) return
+        const msg = err instanceof Error ? err.message : "Error cargando esquema interactivo"
+        setError(msg)
+      } finally {
+        if (active) setLoading(false)
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
   }, [serverId])
 
   const getNodeIcon = (nodeId: string) => {
@@ -283,8 +314,47 @@ export function InteractiveMap({ serverId }: InteractiveMapProps) {
               </div>
             )}
 
-            <div className="flex justify-end pt-2 border-t border-slate-800">
-              <Button size="sm" onClick={() => setSelectedNode(null)}>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <Link
+                  href={`/logs?host=${encodeURIComponent(
+                    NODE_DEFAULT_HOST[selectedNode.node_id]?.host || ""
+                  )}`}
+                  onClick={() => setSelectedNode(null)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-cyan-800/70 bg-cyan-950/40 hover:bg-cyan-950/70 text-cyan-200 text-xs font-medium transition-colors"
+                >
+                  <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                  Ver registros del nodo
+                </Link>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    const meta = NODE_DEFAULT_HOST[selectedNode.node_id]
+                    const subId = Number(selectedNode.tsm_id) || meta?.subsystemId || 1
+                    const sev: "WARNING" | "MAJOR" | "CRITICAL" =
+                      selectedNode.status === "CRITICAL"
+                        ? "CRITICAL"
+                        : selectedNode.status === "WARNING"
+                        ? "MAJOR"
+                        : "WARNING"
+                    autoFillAndNavigateToATREC({
+                      subsystem_id: subId,
+                      severity: sev,
+                      error_code: "",
+                      description: `[Mapa TSM · ${selectedNode.label || selectedNode.display_name || selectedNode.node_id}] Estado: ${selectedNode.status}.${
+                        selectedNode.latest_error ? `\nÚltima excepción: ${selectedNode.latest_error}` : ""
+                      }`,
+                    })
+                    setSelectedNode(null)
+                  }}
+                  className="gap-1.5 text-xs bg-blue-600 hover:bg-blue-500 text-white"
+                >
+                  <Wrench className="w-3.5 h-3.5" />
+                  Reportar en ATREC
+                </Button>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => setSelectedNode(null)}>
                 Cerrar
               </Button>
             </div>

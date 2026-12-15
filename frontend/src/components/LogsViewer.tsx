@@ -23,13 +23,12 @@ import { Card } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input, Select } from "@/components/ui/input"
+import { AlarmCategoryBadge } from "@/components/ui/AlarmCategoryBadge"
 import {
   FileText,
   Search,
   RefreshCw,
   AlertTriangle,
-  AlertOctagon,
-  AlertCircle,
   ShieldAlert,
   Info,
   ChevronLeft,
@@ -609,63 +608,26 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
       .join(" · ")
 
     let badgeEl: React.ReactNode
-    switch (cat) {
-      case "CRITICAL":
-        badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-950/90 text-rose-200 border border-rose-500/60 font-mono text-[10px] font-bold">
-            <AlertOctagon className="w-3 h-3 text-rose-400" /> CRÍTICA
-          </span>
-        )
-        break
-      case "MAJOR":
-        badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-orange-950/90 text-orange-200 border border-orange-500/60 font-mono text-[10px] font-bold">
-            <ShieldAlert className="w-3 h-3 text-orange-400" /> MAYOR
-          </span>
-        )
-        break
-      case "MINOR":
-        badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/90 text-amber-200 border border-amber-500/50 font-mono text-[10px] font-semibold">
-            <AlertTriangle className="w-3 h-3 text-amber-400" /> MENOR
-          </span>
-        )
-        break
-      case "WARNING":
-        badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-950/85 text-sky-200 border border-sky-400/55 font-mono text-[10px] font-semibold">
-            <AlertCircle className="w-3 h-3 text-yellow-300" /> ADVERTENCIA
-          </span>
-        )
-        break
-      case "INFO":
-        badgeEl = (
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800/90 text-slate-300 border border-slate-600/60 font-mono text-[10px]">
-            <Info className="w-3 h-3 text-slate-400" /> INFO
-          </span>
-        )
-        break
-      default: {
-        if (log.severity_code >= 3 || log.severity?.includes("Fatal") || log.severity?.includes("Hard")) {
-          badgeEl = (
-            <Badge variant="destructive" className="gap-1 font-mono text-[10px]">
-              <ShieldAlert className="w-3 h-3" /> ERROR / CRÍTICO
-            </Badge>
-          )
-        } else if (log.severity_code === 2 || log.severity?.includes("Soft") || log.severity?.includes("Pri/")) {
-          badgeEl = (
-            <Badge variant="warning" className="gap-1 font-mono text-[10px]">
-              <AlertTriangle className="w-3 h-3" /> ADVERTENCIA
-            </Badge>
-          )
-        } else {
-          badgeEl = (
-            <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
-              <Info className="w-3 h-3" /> INFO (Nivel {log.severity_code})
-            </Badge>
-          )
-        }
-      }
+    if (cat === "CRITICAL" || cat === "MAJOR" || cat === "MINOR" || cat === "WARNING" || cat === "INFO") {
+      badgeEl = <AlarmCategoryBadge category={cat} />
+    } else if (log.severity_code >= 3 || log.severity?.includes("Fatal") || log.severity?.includes("Hard")) {
+      badgeEl = (
+        <Badge variant="destructive" className="gap-1 font-mono text-[10px]">
+          <ShieldAlert className="w-3 h-3" /> ERROR / CRÍTICO
+        </Badge>
+      )
+    } else if (log.severity_code === 2 || log.severity?.includes("Soft") || log.severity?.includes("Pri/")) {
+      badgeEl = (
+        <Badge variant="warning" className="gap-1 font-mono text-[10px]">
+          <AlertTriangle className="w-3 h-3" /> ADVERTENCIA
+        </Badge>
+      )
+    } else {
+      badgeEl = (
+        <Badge variant="secondary" className="gap-1 font-mono text-[10px]">
+          <Info className="w-3 h-3" /> INFO (Nivel {log.severity_code})
+        </Badge>
+      )
     }
 
     return (
@@ -965,7 +927,7 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
         </div>
       )}
 
-      {/* US-11: Panel de Indicadores y Gráfico de Distribución por Categoría */}
+      {/* Panel compacto de KPIs por Categoría (el gráfico completo Donut vive en Resumen Ejecutivo /diagnostics) */}
       {!mriStats && alarmSummary && (
         <AlarmCategoryKPIPanel
           alarmSummary={alarmSummary}
@@ -974,6 +936,9 @@ Mensaje: ${target.message || "Sin descripción adicional"}${extraContext ? `\n${
             setAlarmCategoryFilter(cat)
             setPage(1)
           }}
+          compact
+          title="Filtro Rápido por Categoría de Alarma"
+          subtitle="Selecciona una tarjeta para filtrar la tabla de registros (gráfico detallado disponible en Resumen Ejecutivo)"
         />
       )}
 
