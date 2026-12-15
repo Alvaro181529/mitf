@@ -20,7 +20,7 @@ import {
 import { useApp } from "@/context/AppContext"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
+import { Input, Select } from "@/components/ui/input"
 import { TraceabilityExplorerModal } from "@/components/TraceabilityExplorerModal"
 import {
   AlarmCategoryKPIPanel,
@@ -60,6 +60,11 @@ import {
   Layers,
   Table2,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  X,
 } from "lucide-react"
 
 export type CTDiagnosticsView =
@@ -170,6 +175,121 @@ function AlarmBadge({ category, label }: { category: AlarmCategory; label?: stri
   }
 }
 
+interface PaginationBarProps {
+  totalItems: number
+  currentPage: number
+  pageSize: number
+  pageSizeOptions?: number[]
+  itemLabel?: string
+  compact?: boolean
+  onPageChange: (page: number) => void
+  onPageSizeChange?: (size: number) => void
+}
+
+function PaginationBar({
+  totalItems,
+  currentPage,
+  pageSize,
+  pageSizeOptions = [10, 25, 50],
+  itemLabel = "registros",
+  compact = false,
+  onPageChange,
+  onPageSizeChange,
+}: PaginationBarProps) {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize))
+  const safePage = Math.min(Math.max(1, currentPage), totalPages)
+  const start = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1
+  const end = Math.min(totalItems, safePage * pageSize)
+
+  if (totalItems === 0) return null
+
+  return (
+    <div
+      className={`flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400 ${
+        compact ? "pt-2 border-t border-slate-800/80" : "px-4 py-3 bg-slate-950/60 border-t border-slate-800"
+      }`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span>
+          Mostrando{" "}
+          <strong className="text-slate-200">
+            {start.toLocaleString()}–{end.toLocaleString()}
+          </strong>{" "}
+          de <strong className="text-slate-100">{totalItems.toLocaleString()}</strong> {itemLabel}
+        </span>
+        {onPageSizeChange && (
+          <select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value))}
+            aria-label={`Cantidad de ${itemLabel} por página`}
+            className="bg-slate-900 border border-slate-700 rounded px-1.5 py-0.5 text-[11px] text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            {pageSizeOptions.map((opt) => (
+              <option key={opt} value={opt} className="bg-slate-900">
+                {opt} / pág
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {totalPages > 1 && (
+        <div className="flex items-center gap-1">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(1)}
+            title="Primera página"
+            className="h-7 w-7 p-0"
+          >
+            <ChevronsLeft className="w-3.5 h-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={safePage <= 1}
+            onClick={() => onPageChange(safePage - 1)}
+            title="Página anterior"
+            className="h-7 px-2 gap-0.5 text-[11px]"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            {!compact && <span>Ant.</span>}
+          </Button>
+          <span className="px-2 text-slate-300">
+            <strong className="text-cyan-300">{safePage}</strong> / {totalPages}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={safePage >= totalPages}
+            onClick={() => onPageChange(safePage + 1)}
+            title="Página siguiente"
+            className="h-7 px-2 gap-0.5 text-[11px]"
+          >
+            {!compact && <span>Sig.</span>}
+            <ChevronRight className="w-3.5 h-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={safePage >= totalPages}
+            onClick={() => onPageChange(totalPages)}
+            title="Última página"
+            className="h-7 w-7 p-0"
+          >
+            <ChevronsRight className="w-3.5 h-3.5" />
+          </Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function CTDiagnosticsSummary({
   serverId,
   view = "overview",
@@ -204,11 +324,39 @@ export function CTDiagnosticsSummary({
   // Filtro interactivo por categoría de alarma
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<AlarmCategoryFilterValue>("")
 
-  const [codeSearch, setCodeSearch] = useState("")
-  const [showAllImgEpisodes, setShowAllImgEpisodes] = useState(false)
-  const [showAllStops, setShowAllStops] = useState(false)
-  const [showAllStudies, setShowAllStudies] = useState(false)
+  // Vista 1 (Resumen): búsqueda y paginación de incidentes agrupados
+  const [incidentSearch, setIncidentSearch] = useState("")
+  const [incidentPage, setIncidentPage] = useState(1)
+  const [incidentPageSize, setIncidentPageSize] = useState(10)
+
+  // Vista 2 (Casos 1-4): búsqueda, filtro detectados y paginación de episodios de Reserva de Imágenes
+  const [caseSearch, setCaseSearch] = useState("")
+  const [onlyDetectedCases, setOnlyDetectedCases] = useState(false)
+  const [imgEpSearch, setImgEpSearch] = useState("")
+  const [imgEpPage, setImgEpPage] = useState(1)
+  const [imgEpPageSize, setImgEpPageSize] = useState(5)
+
+  // Vista 3 (Falsos Positivos): búsqueda, filtros y paginación para Paros de Operador y Estudios OK
+  const [stopSearch, setStopSearch] = useState("")
+  const [stopTypeFilter, setStopTypeFilter] = useState<"all" | "correlated" | "single">("all")
+  const [stopPage, setStopPage] = useState(1)
+  const [stopPageSize, setStopPageSize] = useState(10)
+
   const [studySearch, setStudySearch] = useState("")
+  const [studyClutchFilter, setStudyClutchFilter] = useState<"all" | "with_clutch" | "without_clutch">("all")
+  const [studyPage, setStudyPage] = useState(1)
+  const [studyPageSize, setStudyPageSize] = useState(10)
+
+  // Vista 4 (Conteo Bruto): búsqueda, subsistema, orden y paginación
+  const [codeSearch, setCodeSearch] = useState("")
+  const [rawHostFilter, setRawHostFilter] = useState("")
+  const [rawSort, setRawSort] = useState<"count_desc" | "count_asc" | "code_asc">("count_desc")
+  const [rawPage, setRawPage] = useState(1)
+  const [rawPageSize, setRawPageSize] = useState(25)
+
+  // Vista 5 (Referencias GE): búsqueda y filtro por categoría
+  const [refSearch, setRefSearch] = useState("")
+  const [refCategoryFilter, setRefCategoryFilter] = useState<AlarmCategoryFilterValue>("")
 
   // Explorador de Trazabilidad Forense (modal)
   const [inspectTitle, setInspectTitle] = useState<string>("")
@@ -339,14 +487,43 @@ export function CTDiagnosticsSummary({
 
   const filteredGroupedIncidents = useMemo(() => {
     const list = report?.grouped_incidents || []
-    return list.filter((inc) => matchesCategoryFilter(inc.alarm_category))
-  }, [report, matchesCategoryFilter])
+    const q = incidentSearch.trim().toLowerCase()
+    return list.filter((inc) => {
+      if (!matchesCategoryFilter(inc.alarm_category)) return false
+      if (!q) return true
+      return (
+        inc.title.toLowerCase().includes(q) ||
+        inc.id.toLowerCase().includes(q) ||
+        inc.case_code.toLowerCase().includes(q) ||
+        inc.impact.toLowerCase().includes(q) ||
+        (inc.exam_series_scan || "").toLowerCase().includes(q) ||
+        (inc.manual_ref_id || "").toLowerCase().includes(q)
+      )
+    })
+  }, [report, matchesCategoryFilter, incidentSearch])
+
+  const pagedGroupedIncidents = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredGroupedIncidents.length / incidentPageSize))
+    const safePage = Math.min(incidentPage, totalPages)
+    const start = (safePage - 1) * incidentPageSize
+    return filteredGroupedIncidents.slice(start, start + incidentPageSize)
+  }, [filteredGroupedIncidents, incidentPage, incidentPageSize])
+
+  const availableRawHosts = useMemo(() => {
+    const list = report?.raw_counts_summary?.code_counts || []
+    const hosts = new Set<string>()
+    for (const c of list) {
+      if (c.primary_host) hosts.add(c.primary_host)
+    }
+    return Array.from(hosts).sort((a, b) => a.localeCompare(b))
+  }, [report])
 
   const filteredRawCodes = useMemo(() => {
     const list = report?.raw_counts_summary?.code_counts || []
     const q = codeSearch.trim().toLowerCase()
-    return list.filter((c) => {
+    const filtered = list.filter((c) => {
       if (!matchesCategoryFilter(c.alarm_category)) return false
+      if (rawHostFilter && c.primary_host !== rawHostFilter) return false
       if (!q) return true
       return (
         c.ermes_code.toLowerCase().includes(q) ||
@@ -356,20 +533,117 @@ export function CTDiagnosticsSummary({
         c.alarm_category_label.toLowerCase().includes(q)
       )
     })
-  }, [report, codeSearch, matchesCategoryFilter])
+    return [...filtered].sort((a, b) => {
+      if (rawSort === "count_asc") return a.count - b.count
+      if (rawSort === "code_asc") return a.ermes_code.localeCompare(b.ermes_code)
+      return b.count - a.count
+    })
+  }, [report, codeSearch, rawHostFilter, rawSort, matchesCategoryFilter])
+
+  const pagedRawCodes = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredRawCodes.length / rawPageSize))
+    const safePage = Math.min(rawPage, totalPages)
+    const start = (safePage - 1) * rawPageSize
+    return filteredRawCodes.slice(start, start + rawPageSize)
+  }, [filteredRawCodes, rawPage, rawPageSize])
+
+  const filteredImgEpisodes = useMemo(() => {
+    const list = report?.cases?.reserva_imagenes?.episodes || []
+    const q = imgEpSearch.trim().toLowerCase()
+    if (!q) return list
+    return list.filter(
+      (ep) =>
+        ep.episode_id.toLowerCase().includes(q) ||
+        ep.timestamp_start.toLowerCase().includes(q) ||
+        ep.codes_present.some((c) => c.toLowerCase().includes(q)) ||
+        (ep.exam_series_scan || "").toLowerCase().includes(q)
+    )
+  }, [report, imgEpSearch])
+
+  const pagedImgEpisodes = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredImgEpisodes.length / imgEpPageSize))
+    const safePage = Math.min(imgEpPage, totalPages)
+    const start = (safePage - 1) * imgEpPageSize
+    return filteredImgEpisodes.slice(start, start + imgEpPageSize)
+  }, [filteredImgEpisodes, imgEpPage, imgEpPageSize])
+
+  const filteredOperatorStops = useMemo(() => {
+    const list = report?.cases?.control_falsos_positivos?.operator_stops || []
+    const q = stopSearch.trim().toLowerCase()
+    return list.filter((ep) => {
+      if (stopTypeFilter === "correlated" && !ep.correlated_pair) return false
+      if (stopTypeFilter === "single" && ep.correlated_pair) return false
+      if (!q) return true
+      return (
+        ep.episode_id.toLowerCase().includes(q) ||
+        ep.timestamp_start.toLowerCase().includes(q) ||
+        (ep.exam_series_scan || "").toLowerCase().includes(q) ||
+        ep.codes_present.some((c) => c.toLowerCase().includes(q))
+      )
+    })
+  }, [report, stopSearch, stopTypeFilter])
+
+  const pagedOperatorStops = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredOperatorStops.length / stopPageSize))
+    const safePage = Math.min(stopPage, totalPages)
+    const start = (safePage - 1) * stopPageSize
+    return filteredOperatorStops.slice(start, start + stopPageSize)
+  }, [filteredOperatorStops, stopPage, stopPageSize])
 
   const filteredCompletedStudies = useMemo(() => {
     const list = report?.cases?.control_falsos_positivos?.completed_studies || []
     const q = studySearch.trim().toLowerCase()
-    if (!q) return list
-    return list.filter(
-      (st) =>
+    return list.filter((st) => {
+      if (studyClutchFilter === "with_clutch" && st.clutch_warnings_in_window <= 0) return false
+      if (studyClutchFilter === "without_clutch" && st.clutch_warnings_in_window > 0) return false
+      if (!q) return true
+      return (
         st.exam_number.toLowerCase().includes(q) ||
         (st.protocol || "").toLowerCase().includes(q) ||
         (st.scan_mode || "").toLowerCase().includes(q) ||
         (st.timestamp || "").toLowerCase().includes(q)
+      )
+    })
+  }, [report, studySearch, studyClutchFilter])
+
+  const pagedCompletedStudies = useMemo(() => {
+    const totalPages = Math.max(1, Math.ceil(filteredCompletedStudies.length / studyPageSize))
+    const safePage = Math.min(studyPage, totalPages)
+    const start = (safePage - 1) * studyPageSize
+    return filteredCompletedStudies.slice(start, start + studyPageSize)
+  }, [filteredCompletedStudies, studyPage, studyPageSize])
+
+  const filteredManualReferences = useMemo(() => {
+    const list = report?.knowledge_base?.manual_references || []
+    const q = refSearch.trim().toLowerCase()
+    return list.filter((ref) => {
+      if (refCategoryFilter && (ref.default_alarm_category || "").toUpperCase() !== refCategoryFilter) {
+        return false
+      }
+      if (!q) return true
+      return (
+        ref.id.toLowerCase().includes(q) ||
+        ref.title.toLowerCase().includes(q) ||
+        ref.section.toLowerCase().includes(q) ||
+        ref.manual_document.toLowerCase().includes(q) ||
+        ref.impact_summary.toLowerCase().includes(q) ||
+        ref.verification_guidance.toLowerCase().includes(q) ||
+        ref.ermes_codes.some((c) => c.toLowerCase().includes(q))
+      )
+    })
+  }, [report, refSearch, refCategoryFilter])
+
+  const filteredThresholds = useMemo(() => {
+    const list = report?.knowledge_base?.threshold_descriptors || []
+    const q = refSearch.trim().toLowerCase()
+    if (!q) return list
+    return list.filter(
+      (td) =>
+        td.label.toLowerCase().includes(q) ||
+        td.key.toLowerCase().includes(q) ||
+        td.purpose.toLowerCase().includes(q)
     )
-  }, [report, studySearch])
+  }, [report, refSearch])
 
   if (loading) {
     return (
@@ -728,7 +1002,7 @@ export function CTDiagnosticsSummary({
 
           {/* Matriz Ejecutiva de Incidentes Agrupados */}
           <Card className="border-slate-800 bg-slate-900/85 overflow-hidden">
-            <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="p-4 border-b border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                   <ClipboardCheck className="w-4 h-4 text-purple-400" />
@@ -738,24 +1012,54 @@ export function CTDiagnosticsSummary({
                   Mostrando <strong className="text-slate-200">{filteredGroupedIncidents.length}</strong> de{" "}
                   <strong className="text-slate-200">{report.grouped_incidents.length}</strong> incidentes correlacionados
                   {activeCategoryFilter
-                    ? ` (filtrado por ${activeCategoryFilter})`
+                    ? ` (categoría ${activeCategoryFilter})`
                     : " ordenados por prioridad técnica"} · Separado del conteo bruto total para evitar falsos positivos.
                 </p>
               </div>
-              <div className="flex items-center gap-2 self-start sm:self-auto">
-                {activeCategoryFilter && (
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                  <Input
+                    type="text"
+                    placeholder="Buscar incidente, estudio o ref. GE..."
+                    value={incidentSearch}
+                    onChange={(e) => {
+                      setIncidentSearch(e.target.value)
+                      setIncidentPage(1)
+                    }}
+                    className="pl-8 pr-7 bg-slate-950/70 h-8 text-xs"
+                  />
+                  {incidentSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIncidentSearch("")
+                        setIncidentPage(1)
+                      }}
+                      title="Limpiar búsqueda"
+                      className="absolute right-2 top-2 text-slate-500 hover:text-slate-200"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+                {(activeCategoryFilter || incidentSearch) && (
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => setActiveCategoryFilter("")}
-                    className="h-7 px-2.5 text-xs gap-1 font-mono"
+                    onClick={() => {
+                      setActiveCategoryFilter("")
+                      setIncidentSearch("")
+                      setIncidentPage(1)
+                    }}
+                    className="h-8 px-2.5 text-xs gap-1 font-mono"
                   >
-                    <Filter className="w-3.5 h-3.5 text-cyan-400" /> Ver todos
+                    <Filter className="w-3.5 h-3.5 text-cyan-400" /> Limpiar
                   </Button>
                 )}
                 <Link
                   href={buildSubRouteHref("/diagnostics/cases")}
-                  className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md border border-cyan-800/70 bg-cyan-950/40 hover:bg-cyan-950/70 text-cyan-300 text-xs font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-cyan-800/70 bg-cyan-950/40 hover:bg-cyan-950/70 text-cyan-300 text-xs font-medium transition-colors"
                 >
                   Analizar casos <ArrowRight className="w-3.5 h-3.5" />
                 </Link>
@@ -763,89 +1067,103 @@ export function CTDiagnosticsSummary({
             </div>
 
             {filteredGroupedIncidents.length > 0 ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-slate-300">
-                  <thead className="bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
-                    <tr>
-                      <th className="px-4 py-2.5">Incidente y Alcance</th>
-                      <th className="px-4 py-2.5">Categoría</th>
-                      <th className="px-4 py-2.5 text-right">Episodios / Eventos</th>
-                      <th className="px-4 py-2.5">Ventana Temporal</th>
-                      <th className="px-4 py-2.5">Verificación y Ref. GE</th>
-                      <th className="px-4 py-2.5 text-right">Trazabilidad</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/70">
-                    {filteredGroupedIncidents.map((inc) => (
-                      <tr key={inc.id} className="hover:bg-slate-800/40 align-top transition-colors">
-                        <td className="px-4 py-3 max-w-md">
-                          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-950 text-cyan-300 border border-slate-700 font-bold">
-                              {CASE_DISPLAY_LABELS[inc.case_code] || inc.id}
-                            </span>
-                            {inc.exam_series_scan && (
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40">
-                                Estudio {inc.exam_series_scan}
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-slate-300">
+                    <thead className="bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-4 py-2.5">Incidente y Alcance</th>
+                        <th className="px-4 py-2.5">Categoría</th>
+                        <th className="px-4 py-2.5 text-right">Episodios / Eventos</th>
+                        <th className="px-4 py-2.5">Ventana Temporal</th>
+                        <th className="px-4 py-2.5">Verificación y Ref. GE</th>
+                        <th className="px-4 py-2.5 text-right">Trazabilidad</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {pagedGroupedIncidents.map((inc) => (
+                        <tr key={inc.id} className="hover:bg-slate-800/40 align-top transition-colors">
+                          <td className="px-4 py-3 max-w-md">
+                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-950 text-cyan-300 border border-slate-700 font-bold">
+                                {CASE_DISPLAY_LABELS[inc.case_code] || inc.id}
                               </span>
+                              {inc.exam_series_scan && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40">
+                                  Estudio {inc.exam_series_scan}
+                                </span>
+                              )}
+                            </div>
+                            <div className="font-semibold text-slate-100 mt-1">{inc.title}</div>
+                            <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{inc.impact}</p>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <AlarmBadge category={inc.alarm_category} label={inc.alarm_category_label} />
+                          </td>
+                          <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
+                            <div className="font-bold text-slate-100">{inc.episode_count} ep.</div>
+                            <div className="text-[11px] text-cyan-300">
+                              {inc.related_events_count.toLocaleString()} ev. ({inc.percentage_of_total.toFixed(2)}%)
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                            <div>{inc.time_window_start || "—"}</div>
+                            {inc.time_window_end && inc.time_window_end !== inc.time_window_start && (
+                              <div className="text-slate-500">→ {inc.time_window_end}</div>
                             )}
-                          </div>
-                          <div className="font-semibold text-slate-100 mt-1">{inc.title}</div>
-                          <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{inc.impact}</p>
-                        </td>
-                        <td className="px-4 py-3 whitespace-nowrap">
-                          <AlarmBadge category={inc.alarm_category} label={inc.alarm_category_label} />
-                        </td>
-                        <td className="px-4 py-3 text-right font-mono whitespace-nowrap">
-                          <div className="font-bold text-slate-100">{inc.episode_count} ep.</div>
-                          <div className="text-[11px] text-cyan-300">
-                            {inc.related_events_count.toLocaleString()} ev. ({inc.percentage_of_total.toFixed(2)}%)
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                          <div>{inc.time_window_start || "—"}</div>
-                          {inc.time_window_end && inc.time_window_end !== inc.time_window_start && (
-                            <div className="text-slate-500">→ {inc.time_window_end}</div>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 space-y-1">
-                          <span className="inline-block px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 font-mono text-[10px]">
-                            {CONFIRMATION_LABELS[inc.confirmation_status] || inc.confirmation_status}
-                          </span>
-                          <div className="font-mono text-[10px] text-blue-300">
-                            {inc.manual_ref_id || "GE 5866660-8EN"}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1">
-                            {inc.related_events && inc.related_events.length > 0 && (
+                          </td>
+                          <td className="px-4 py-3 space-y-1">
+                            <span className="inline-block px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 font-mono text-[10px]">
+                              {CONFIRMATION_LABELS[inc.confirmation_status] || inc.confirmation_status}
+                            </span>
+                            <div className="font-mono text-[10px] text-blue-300">
+                              {inc.manual_ref_id || "GE 5866660-8EN"}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {inc.related_events && inc.related_events.length > 0 && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openInspector(`${inc.id} — ${inc.title}`, inc.related_events || [])}
+                                  className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300 gap-1"
+                                >
+                                  <Eye className="w-3.5 h-3.5" /> Evidencia
+                                </Button>
+                              )}
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                onClick={() => openInspector(`${inc.id} — ${inc.title}`, inc.related_events || [])}
-                                className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300 gap-1"
+                                onClick={() => openLogsWithParams({ alarm_category: inc.alarm_category })}
+                                className="h-7 px-2 text-[11px] text-slate-300 hover:text-cyan-300 gap-1"
+                                title="Ver registros de esta categoría en el Visor de Registros"
                               >
-                                <Eye className="w-3.5 h-3.5" /> Evidencia
+                                <ExternalLink className="w-3.5 h-3.5" />
                               </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => openLogsWithParams({ alarm_category: inc.alarm_category })}
-                              className="h-7 px-2 text-[11px] text-slate-300 hover:text-cyan-300 gap-1"
-                              title="Ver registros de esta categoría en el Visor de Registros"
-                            >
-                              <ExternalLink className="w-3.5 h-3.5" />
-                            </Button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationBar
+                  totalItems={filteredGroupedIncidents.length}
+                  currentPage={incidentPage}
+                  pageSize={incidentPageSize}
+                  pageSizeOptions={[10, 25, 50]}
+                  itemLabel="incidentes"
+                  onPageChange={setIncidentPage}
+                  onPageSizeChange={(sz) => {
+                    setIncidentPageSize(sz)
+                    setIncidentPage(1)
+                  }}
+                />
+              </>
             ) : (
               <div className="p-6 text-center text-xs text-slate-400 font-mono">
-                No existen incidentes agrupados bajo la categoría seleccionada ({activeCategoryFilter}). Puedes ver todos los incidentes o explorar la tabla completa de conteo bruto.
+                No existen incidentes agrupados con los filtros actuales. Puedes limpiar el filtro o explorar el conteo bruto de códigos.
               </div>
             )}
           </Card>
@@ -955,43 +1273,126 @@ export function CTDiagnosticsSummary({
       {/* ================================================================ */}
       {/* VISTA 2: CASOS CLÍNICOS Y TÉCNICOS (/diagnostics/cases)         */}
       {/* ================================================================ */}
-      {view === "cases" && (
+      {view === "cases" && (() => {
+        const qCase = caseSearch.trim().toLowerCase()
+        const matchCaseCard = (
+          detected: boolean,
+          category: string,
+          searchableText: string
+        ) => {
+          if (onlyDetectedCases && !detected) return false
+          if (!matchesCategoryFilter(category)) return false
+          if (!qCase) return true
+          return searchableText.toLowerCase().includes(qCase)
+        }
+        const showPDU = matchCaseCard(
+          pduJedi.detected,
+          "CRITICAL",
+          `caso 4 pdu jedi rotor kss hemit bus dc gate 260100090 260118236 260118238 260118276 260100192 ${pduJedi.episodes.map((e) => `${e.episode_id} ${e.hypothesis}`).join(" ")}`
+        )
+        const showClutch = matchCaseCard(
+          clutch.detected,
+          "WARNING",
+          `caso 1 mesa embrague cradle clutch canal 2 260134640 260134642 ${clutch.hypothesis} ${clutch.manual_reference}`
+        )
+        const showFilterB = matchCaseCard(
+          filterB.detected,
+          "MAJOR",
+          `caso 2 filtro b colimador aborto escaneo motor encoder ccb 260133189 260101023 245043 245213 ${filterB.episodes.map((e) => `${e.episode_id} ${e.exam_series_scan || ""} ${e.hypothesis}`).join(" ")}`
+        )
+        const showImg = matchCaseCard(
+          imgAlloc.detected,
+          "MAJOR",
+          `caso 3 reserva imagenes dms scanrx espacio 210000441 200502003 200109012 ${imgAlloc.episodes.map((e) => `${e.episode_id} ${e.timestamp_start}`).join(" ")}`
+        )
+        const visibleCaseCount = [showPDU, showClutch, showFilterB, showImg].filter(Boolean).length
+
+        return (
         <div className="space-y-4">
-          {/* Filtro rápido por severidad para enfocar los casos */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-slate-900/70 border border-slate-800 text-xs">
-            <span className="text-slate-400">
-              Las hipótesis técnicas se presentan con estado explícito de verificación en campo para evitar diagnósticos concluyentes sin comprobación física.
-            </span>
-            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-              {[
-                { key: "" as AlarmCategoryFilterValue, label: "Todos (4)" },
-                { key: "CRITICAL" as AlarmCategoryFilterValue, label: "Críticas" },
-                { key: "MAJOR" as AlarmCategoryFilterValue, label: "Mayores" },
-                { key: "WARNING" as AlarmCategoryFilterValue, label: "Advertencias" },
-              ].map((opt) => (
+          {/* Barra de búsqueda y filtros de casos */}
+          <Card className="p-4 bg-slate-900/75 border-slate-800 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                <Input
+                  type="text"
+                  placeholder="Buscar por caso, subsistema, código Ermes o estudio..."
+                  value={caseSearch}
+                  onChange={(e) => setCaseSearch(e.target.value)}
+                  className="pl-9 pr-8 bg-slate-950/70 h-9 text-xs"
+                />
+                {caseSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setCaseSearch("")}
+                    title="Limpiar búsqueda"
+                    className="absolute right-2.5 top-2.5 text-slate-500 hover:text-slate-200"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                {[
+                  { key: "" as AlarmCategoryFilterValue, label: "Todas (4)" },
+                  { key: "CRITICAL" as AlarmCategoryFilterValue, label: "Críticas" },
+                  { key: "MAJOR" as AlarmCategoryFilterValue, label: "Mayores" },
+                  { key: "WARNING" as AlarmCategoryFilterValue, label: "Advertencias" },
+                ].map((opt) => (
+                  <button
+                    key={opt.key || "all"}
+                    type="button"
+                    onClick={() => setActiveCategoryFilter(opt.key)}
+                    className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                      activeCategoryFilter === opt.key
+                        ? "bg-cyan-950/80 text-cyan-200 border-cyan-500/70"
+                        : "bg-slate-950/70 text-slate-400 border-slate-800 hover:border-slate-600"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
                 <button
-                  key={opt.key || "all"}
                   type="button"
-                  onClick={() => setActiveCategoryFilter(opt.key)}
+                  onClick={() => setOnlyDetectedCases((v) => !v)}
                   className={`px-2.5 py-1 rounded-lg border transition-colors ${
-                    activeCategoryFilter === opt.key
-                      ? "bg-cyan-950/80 text-cyan-200 border-cyan-500/70"
+                    onlyDetectedCases
+                      ? "bg-emerald-950/80 text-emerald-200 border-emerald-500/70"
                       : "bg-slate-950/70 text-slate-400 border-slate-800 hover:border-slate-600"
                   }`}
                 >
-                  {opt.label}
+                  Solo detectados ({detectedCoreCasesCount})
                 </button>
-              ))}
+              </div>
             </div>
-          </div>
+            <p className="text-[11px] text-slate-400">
+              Mostrando <strong className="text-slate-200">{visibleCaseCount}</strong> de 4 casos de referencia · Las hipótesis técnicas mantienen estado explícito de verificación en campo.
+            </p>
+          </Card>
 
+          {visibleCaseCount === 0 ? (
+            <Card className="p-8 bg-slate-900/60 border-slate-800 text-center space-y-3">
+              <p className="text-xs text-slate-400 font-mono">
+                Ningún caso coincide con los filtros de búsqueda seleccionados.
+              </p>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setCaseSearch("")
+                  setActiveCategoryFilter("")
+                  setOnlyDetectedCases(false)
+                }}
+              >
+                Restablecer filtros
+              </Button>
+            </Card>
+          ) : (
           <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
             {/* CASO 4: CASCADA PDU / JEDI */}
-            <Card
-              className={`p-5 bg-slate-900/80 border-rose-900/60 space-y-4 transition-opacity ${
-                !matchesCategoryFilter("CRITICAL") ? "opacity-40" : ""
-              }`}
-            >
+            {showPDU && (
+            <Card className="p-5 bg-slate-900/80 border-rose-900/60 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1088,13 +1489,11 @@ export function CTDiagnosticsSummary({
                 {pduJedi.episodes[0]?.manual_reference || "GE 5866660-8EN, Rev. 30 — PDU KSS / JEDI HVDC / Rotor HEMIT"}
               </div>
             </Card>
+            )}
 
             {/* CASO 1: MESA / EMBRAGUE */}
-            <Card
-              className={`p-5 bg-slate-900/80 border-sky-900/60 space-y-4 transition-opacity ${
-                !matchesCategoryFilter("WARNING") ? "opacity-40" : ""
-              }`}
-            >
+            {showClutch && (
+            <Card className="p-5 bg-slate-900/80 border-sky-900/60 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1170,13 +1569,11 @@ export function CTDiagnosticsSummary({
                 {clutch.manual_reference}
               </div>
             </Card>
+            )}
 
             {/* CASO 2: FILTRO B / ABORTO */}
-            <Card
-              className={`p-5 bg-slate-900/80 border-orange-900/50 space-y-4 transition-opacity ${
-                !matchesCategoryFilter("MAJOR") ? "opacity-40" : ""
-              }`}
-            >
+            {showFilterB && (
+            <Card className="p-5 bg-slate-900/80 border-orange-900/50 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1272,13 +1669,11 @@ export function CTDiagnosticsSummary({
                 GE 5866660-8EN, Rev. 30 — Collimator Functional Diagnostic Tests (Filter B / Home Signal)
               </div>
             </Card>
+            )}
 
             {/* CASO 3: RESERVA DE IMÁGENES */}
-            <Card
-              className={`p-5 bg-slate-900/80 border-orange-900/50 space-y-4 transition-opacity ${
-                !matchesCategoryFilter("MAJOR") ? "opacity-40" : ""
-              }`}
-            >
+            {showImg && (
+            <Card className="p-5 bg-slate-900/80 border-orange-900/50 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="flex items-center gap-2">
@@ -1322,43 +1717,77 @@ export function CTDiagnosticsSummary({
                     </div>
                   </div>
 
-                  <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
-                    {(showAllImgEpisodes ? imgAlloc.episodes : imgAlloc.episodes.slice(0, 5)).map((ep) => (
-                      <div
-                        key={ep.episode_id}
-                        className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                    <Input
+                      type="text"
+                      placeholder="Buscar episodio por ID, fecha o código..."
+                      value={imgEpSearch}
+                      onChange={(e) => {
+                        setImgEpSearch(e.target.value)
+                        setImgEpPage(1)
+                      }}
+                      className="pl-8 pr-7 bg-slate-950/90 h-8 text-xs"
+                    />
+                    {imgEpSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setImgEpSearch("")
+                          setImgEpPage(1)
+                        }}
+                        className="absolute right-2 top-2 text-slate-500 hover:text-slate-200"
                       >
-                        <div>
-                          <span className="text-orange-300 font-bold mr-2">{ep.episode_id}</span>
-                          <span className="text-slate-300">{ep.timestamp_start}</span>
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            {ep.codes_present.join(" → ")} · {formatBytes(ep.requested_bytes)} ·{" "}
-                            {ep.requested_images ?? "?"} imgs ({ep.allocated_images ?? 0} asig.)
-                          </div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openInspector(`${ep.episode_id} — Reserva de Imágenes`, ep.events)}
-                          className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300"
-                        >
-                          <Eye className="w-3.5 h-3.5 mr-1" /> {ep.events.length} ev.
-                        </Button>
-                      </div>
-                    ))}
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
 
-                  {imgAlloc.episodes.length > 5 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllImgEpisodes((v) => !v)}
-                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline"
-                    >
-                      {showAllImgEpisodes
-                        ? "Mostrar menos episodios"
-                        : `Mostrar los ${imgAlloc.episodes.length} episodios correlacionados`}
-                    </button>
+                  {pagedImgEpisodes.length > 0 ? (
+                    <div className="space-y-2">
+                      {pagedImgEpisodes.map((ep) => (
+                        <div
+                          key={ep.episode_id}
+                          className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                        >
+                          <div>
+                            <span className="text-orange-300 font-bold mr-2">{ep.episode_id}</span>
+                            <span className="text-slate-300">{ep.timestamp_start}</span>
+                            <div className="text-[10px] text-slate-400 mt-0.5">
+                              {ep.codes_present.join(" → ")} · {formatBytes(ep.requested_bytes)} ·{" "}
+                              {ep.requested_images ?? "?"} imgs ({ep.allocated_images ?? 0} asig.)
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openInspector(`${ep.episode_id} — Reserva de Imágenes`, ep.events)}
+                            className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300"
+                          >
+                            <Eye className="w-3.5 h-3.5 mr-1" /> {ep.events.length} ev.
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-3 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 text-center">
+                      No hay episodios que coincidan con &ldquo;{imgEpSearch}&rdquo;.
+                    </div>
                   )}
+
+                  <PaginationBar
+                    totalItems={filteredImgEpisodes.length}
+                    currentPage={imgEpPage}
+                    pageSize={imgEpPageSize}
+                    pageSizeOptions={[5, 10, 25]}
+                    itemLabel="episodios"
+                    compact
+                    onPageChange={setImgEpPage}
+                    onPageSizeChange={(sz) => {
+                      setImgEpPageSize(sz)
+                      setImgEpPage(1)
+                    }}
+                  />
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
                     <span className="px-2 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-600/40 font-mono">
@@ -1378,9 +1807,12 @@ export function CTDiagnosticsSummary({
                 GE 5866660-8EN, Rev. 30 — Image Management / DMS Storage &amp; Scan Request Allocation
               </div>
             </Card>
+            )}
           </div>
+          )}
         </div>
-      )}
+        )
+      })()}
 
       {/* ================================================================ */}
       {/* VISTA 3: CONTROL DE FALSOS POSITIVOS (/diagnostics/false-positives) */}
@@ -1449,51 +1881,101 @@ export function CTDiagnosticsSummary({
 
               {falsePos.operator_stops.length > 0 ? (
                 <>
-                  <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
-                    {(showAllStops ? falsePos.operator_stops : falsePos.operator_stops.slice(0, 10)).map((ep) => (
-                      <div
-                        key={ep.episode_id}
-                        className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-amber-300 font-bold">{ep.episode_id}</span>
-                            <span className="text-slate-300">{ep.timestamp_start}</span>
-                            {ep.exam_series_scan && (
-                              <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40 text-[10px]">
-                                Estudio {ep.exam_series_scan}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[10px] text-slate-400">
-                            {ep.codes_present.join(" + ")} ·{" "}
-                            <span className={ep.correlated_pair ? "text-emerald-300" : "text-slate-400"}>
-                              {ep.correlated_pair ? "Par pulsador GSCB + aborto confirmado" : "Evento individual"}
-                            </span>
-                          </div>
-                        </div>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openInspector(`${ep.episode_id} — Paro Manual del Operador`, ep.events)}
-                          className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300"
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                      <Input
+                        type="text"
+                        placeholder="Buscar por episodio, fecha, estudio o código..."
+                        value={stopSearch}
+                        onChange={(e) => {
+                          setStopSearch(e.target.value)
+                          setStopPage(1)
+                        }}
+                        className="pl-8 pr-7 bg-slate-900 h-8 text-xs"
+                      />
+                      {stopSearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStopSearch("")
+                            setStopPage(1)
+                          }}
+                          className="absolute right-2 top-2 text-slate-500 hover:text-slate-200"
                         >
-                          <Eye className="w-3.5 h-3.5 mr-1" /> {ep.events.length} ev.
-                        </Button>
-                      </div>
-                    ))}
-                  </div>
-                  {falsePos.operator_stops.length > 10 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllStops((v) => !v)}
-                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline"
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <Select
+                      value={stopTypeFilter}
+                      onChange={(e) => {
+                        setStopTypeFilter(e.target.value as "all" | "correlated" | "single")
+                        setStopPage(1)
+                      }}
+                      aria-label="Filtrar tipo de paro manual"
+                      className="bg-slate-900 h-8 text-xs sm:w-44"
                     >
-                      {showAllStops
-                        ? "Mostrar menos episodios"
-                        : `Mostrar los ${falsePos.operator_stops.length} paros manuales registrados`}
-                    </button>
+                      <option value="all">Todos ({falsePos.operator_stops.length})</option>
+                      <option value="correlated">Pares confirmados</option>
+                      <option value="single">Eventos individuales</option>
+                    </Select>
+                  </div>
+
+                  {pagedOperatorStops.length > 0 ? (
+                    <div className="space-y-2">
+                      {pagedOperatorStops.map((ep) => (
+                        <div
+                          key={ep.episode_id}
+                          className="p-2.5 rounded-lg bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono"
+                        >
+                          <div className="space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-amber-300 font-bold">{ep.episode_id}</span>
+                              <span className="text-slate-300">{ep.timestamp_start}</span>
+                              {ep.exam_series_scan && (
+                                <span className="px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-700/40 text-[10px]">
+                                  Estudio {ep.exam_series_scan}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              {ep.codes_present.join(" + ")} ·{" "}
+                              <span className={ep.correlated_pair ? "text-emerald-300" : "text-slate-400"}>
+                                {ep.correlated_pair ? "Par pulsador GSCB + aborto confirmado" : "Evento individual"}
+                              </span>
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => openInspector(`${ep.episode_id} — Paro Manual del Operador`, ep.events)}
+                            className="h-7 px-2 text-[11px] text-cyan-400 hover:text-cyan-300"
+                          >
+                            <Eye className="w-3.5 h-3.5 mr-1" /> {ep.events.length} ev.
+                          </Button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400 text-center">
+                      No se encontraron paros manuales con el filtro aplicado.
+                    </div>
                   )}
+
+                  <PaginationBar
+                    totalItems={filteredOperatorStops.length}
+                    currentPage={stopPage}
+                    pageSize={stopPageSize}
+                    pageSizeOptions={[10, 25, 50]}
+                    itemLabel="paros"
+                    compact
+                    onPageChange={setStopPage}
+                    onPageSizeChange={(sz) => {
+                      setStopPageSize(sz)
+                      setStopPage(1)
+                    }}
+                  />
                 </>
               ) : (
                 <div className="p-3 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
@@ -1537,30 +2019,63 @@ export function CTDiagnosticsSummary({
 
               {falsePos.completed_studies.length > 0 ? (
                 <>
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-                    <Input
-                      type="text"
-                      placeholder="Buscar por número de examen, protocolo o fecha..."
-                      value={studySearch}
-                      onChange={(e) => setStudySearch(e.target.value)}
-                      className="pl-8 bg-slate-900 h-8 text-xs"
-                    />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <div className="relative flex-1">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
+                      <Input
+                        type="text"
+                        placeholder="Buscar por número de examen, protocolo o fecha..."
+                        value={studySearch}
+                        onChange={(e) => {
+                          setStudySearch(e.target.value)
+                          setStudyPage(1)
+                        }}
+                        className="pl-8 pr-7 bg-slate-900 h-8 text-xs"
+                      />
+                      {studySearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStudySearch("")
+                            setStudyPage(1)
+                          }}
+                          className="absolute right-2 top-2 text-slate-500 hover:text-slate-200"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <Select
+                      value={studyClutchFilter}
+                      onChange={(e) => {
+                        setStudyClutchFilter(
+                          e.target.value as "all" | "with_clutch" | "without_clutch"
+                        )
+                        setStudyPage(1)
+                      }}
+                      aria-label="Filtrar estudios por avisos de embrague"
+                      className="bg-slate-900 h-8 text-xs sm:w-44"
+                    >
+                      <option value="all">Todos ({falsePos.completed_studies.length})</option>
+                      <option value="with_clutch">Con avisos previos</option>
+                      <option value="without_clutch">Sin avisos previos</option>
+                    </Select>
                   </div>
-                  <div className="overflow-x-auto max-h-80 overflow-y-auto rounded-lg border border-slate-800">
-                    <table className="w-full text-left text-[11px] font-mono text-slate-300">
-                      <thead className="sticky top-0 bg-slate-900 text-[10px] uppercase text-slate-400 border-b border-slate-800">
-                        <tr>
-                          <th className="px-2.5 py-2">Examen</th>
-                          <th className="px-2.5 py-2">Finalización</th>
-                          <th className="px-2.5 py-2 text-right">Imágenes</th>
-                          <th className="px-2.5 py-2 text-right">Avisos Embrague</th>
-                          <th className="px-2.5 py-2 text-right">Evidencia</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/70">
-                        {(showAllStudies ? filteredCompletedStudies : filteredCompletedStudies.slice(0, 12)).map(
-                          (st, idx) => (
+
+                  {pagedCompletedStudies.length > 0 ? (
+                    <div className="overflow-x-auto rounded-lg border border-slate-800">
+                      <table className="w-full text-left text-[11px] font-mono text-slate-300">
+                        <thead className="bg-slate-900 text-[10px] uppercase text-slate-400 border-b border-slate-800">
+                          <tr>
+                            <th className="px-2.5 py-2">Examen</th>
+                            <th className="px-2.5 py-2">Finalización</th>
+                            <th className="px-2.5 py-2 text-right">Imágenes</th>
+                            <th className="px-2.5 py-2 text-right">Avisos Embrague</th>
+                            <th className="px-2.5 py-2 text-right">Evidencia</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/70">
+                          {pagedCompletedStudies.map((st, idx) => (
                             <tr key={`${st.exam_number}-${st.epoch}-${idx}`} className="hover:bg-slate-900/70">
                               <td className="px-2.5 py-1.5 font-bold text-emerald-300 whitespace-nowrap">
                                 #{st.exam_number}
@@ -1599,22 +2114,29 @@ export function CTDiagnosticsSummary({
                                 </button>
                               </td>
                             </tr>
-                          )
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                  {filteredCompletedStudies.length > 12 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowAllStudies((v) => !v)}
-                      className="text-xs font-mono text-cyan-400 hover:text-cyan-300 underline"
-                    >
-                      {showAllStudies
-                        ? "Mostrar menos estudios"
-                        : `Mostrar los ${filteredCompletedStudies.length} estudios finalizados`}
-                    </button>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="p-4 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400 text-center">
+                      No se encontraron estudios con los criterios de búsqueda actuales.
+                    </div>
                   )}
+
+                  <PaginationBar
+                    totalItems={filteredCompletedStudies.length}
+                    currentPage={studyPage}
+                    pageSize={studyPageSize}
+                    pageSizeOptions={[10, 25, 50]}
+                    itemLabel="estudios"
+                    compact
+                    onPageChange={setStudyPage}
+                    onPageSizeChange={(sz) => {
+                      setStudyPageSize(sz)
+                      setStudyPage(1)
+                    }}
+                  />
                 </>
               ) : (
                 <div className="p-3 rounded-lg bg-slate-900/60 border border-slate-800 text-xs text-slate-400">
@@ -1650,7 +2172,7 @@ export function CTDiagnosticsSummary({
 
           <Card className="border-slate-800 bg-slate-900/80 overflow-hidden">
             <div className="p-4 border-b border-slate-800 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <div>
                   <h3 className="text-sm font-bold text-slate-100">
                     Conteo Bruto Exacto por Código Ermes ({raw_counts_summary.distinct_codes} códigos únicos)
@@ -1660,97 +2182,189 @@ export function CTDiagnosticsSummary({
                     <strong className="text-slate-200">
                       {raw_counts_summary.total_raw_records.toLocaleString()}
                     </strong>{" "}
-                    registros · Mostrando{" "}
+                    registros · Coincidencias:{" "}
                     <strong className="text-cyan-300">{filteredRawCodes.length}</strong> códigos
                     {activeCategoryFilter ? ` (categoría ${activeCategoryFilter})` : ""}
+                    {rawHostFilter ? ` · Subsistema ${rawHostFilter}` : ""}
                   </p>
                 </div>
-                <div className="relative w-full sm:w-80">
-                  <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
-                  <Input
-                    type="text"
-                    placeholder="Filtrar por código Ermes, subsistema o mensaje..."
-                    value={codeSearch}
-                    onChange={(e) => setCodeSearch(e.target.value)}
-                    className="pl-9 bg-slate-950/70 h-9 text-xs"
-                  />
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 w-full lg:w-auto">
+                  <div className="relative sm:w-64">
+                    <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+                    <Input
+                      type="text"
+                      placeholder="Buscar código, host o mensaje..."
+                      value={codeSearch}
+                      onChange={(e) => {
+                        setCodeSearch(e.target.value)
+                        setRawPage(1)
+                      }}
+                      className="pl-9 pr-8 bg-slate-950/70 h-9 text-xs"
+                    />
+                    {codeSearch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCodeSearch("")
+                          setRawPage(1)
+                        }}
+                        className="absolute right-2.5 top-2.5 text-slate-500 hover:text-slate-200"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+
+                  <Select
+                    value={rawHostFilter}
+                    onChange={(e) => {
+                      setRawHostFilter(e.target.value)
+                      setRawPage(1)
+                    }}
+                    aria-label="Filtrar por subsistema"
+                    className="bg-slate-950/70 h-9 text-xs"
+                  >
+                    <option value="">Todos los subsistemas</option>
+                    {availableRawHosts.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </Select>
+
+                  <Select
+                    value={rawSort}
+                    onChange={(e) => {
+                      setRawSort(e.target.value as "count_desc" | "count_asc" | "code_asc")
+                      setRawPage(1)
+                    }}
+                    aria-label="Ordenar tabla de códigos"
+                    className="bg-slate-950/70 h-9 text-xs"
+                  >
+                    <option value="count_desc">Más frecuentes primero</option>
+                    <option value="count_asc">Menos frecuentes primero</option>
+                    <option value="code_asc">Código Ermes (A–Z)</option>
+                  </Select>
                 </div>
               </div>
 
               {/* Filtros rápidos por categoría */}
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                {[
-                  { key: "" as AlarmCategoryFilterValue, label: "Todas" },
-                  { key: "ALARMS" as AlarmCategoryFilterValue, label: "Solo Alarmas" },
-                  { key: "CRITICAL" as AlarmCategoryFilterValue, label: "Críticas" },
-                  { key: "MAJOR" as AlarmCategoryFilterValue, label: "Mayores" },
-                  { key: "MINOR" as AlarmCategoryFilterValue, label: "Menores" },
-                  { key: "WARNING" as AlarmCategoryFilterValue, label: "Advertencias" },
-                  { key: "INFO" as AlarmCategoryFilterValue, label: "Informativo" },
-                ].map((opt) => (
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                  {[
+                    { key: "" as AlarmCategoryFilterValue, label: "Todas" },
+                    { key: "ALARMS" as AlarmCategoryFilterValue, label: "Solo Alarmas" },
+                    { key: "CRITICAL" as AlarmCategoryFilterValue, label: "Críticas" },
+                    { key: "MAJOR" as AlarmCategoryFilterValue, label: "Mayores" },
+                    { key: "MINOR" as AlarmCategoryFilterValue, label: "Menores" },
+                    { key: "WARNING" as AlarmCategoryFilterValue, label: "Advertencias" },
+                    { key: "INFO" as AlarmCategoryFilterValue, label: "Informativo" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.key || "all"}
+                      type="button"
+                      onClick={() => {
+                        setActiveCategoryFilter(opt.key)
+                        setRawPage(1)
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                        activeCategoryFilter === opt.key
+                          ? "bg-cyan-950/80 text-cyan-200 border-cyan-500/70"
+                          : "bg-slate-950/70 text-slate-400 border-slate-800 hover:border-slate-600"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+
+                {(codeSearch || activeCategoryFilter || rawHostFilter || rawSort !== "count_desc") && (
                   <button
-                    key={opt.key || "all"}
                     type="button"
-                    onClick={() => setActiveCategoryFilter(opt.key)}
-                    className={`px-2.5 py-1 rounded-lg border transition-colors ${
-                      activeCategoryFilter === opt.key
-                        ? "bg-cyan-950/80 text-cyan-200 border-cyan-500/70"
-                        : "bg-slate-950/70 text-slate-400 border-slate-800 hover:border-slate-600"
-                    }`}
+                    onClick={() => {
+                      setCodeSearch("")
+                      setActiveCategoryFilter("")
+                      setRawHostFilter("")
+                      setRawSort("count_desc")
+                      setRawPage(1)
+                    }}
+                    className="text-[11px] font-mono text-slate-400 hover:text-white underline"
                   >
-                    {opt.label}
+                    Limpiar filtros
                   </button>
-                ))}
+                )}
               </div>
             </div>
 
-            <div className="overflow-x-auto max-h-[620px] overflow-y-auto">
-              <table className="w-full text-left text-xs text-slate-300">
-                <thead className="sticky top-0 bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="px-4 py-2.5">Código Ermes</th>
-                    <th className="px-4 py-2.5 text-right">Repeticiones</th>
-                    <th className="px-4 py-2.5 text-right">% del Total</th>
-                    <th className="px-4 py-2.5">Categoría</th>
-                    <th className="px-4 py-2.5">Subsistema / Severidad GE</th>
-                    <th className="px-4 py-2.5">Muestra del Mensaje</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/60 font-mono">
-                  {filteredRawCodes.map((row) => (
-                    <tr key={row.ermes_code} className="hover:bg-slate-800/40 transition-colors">
-                      <td className="px-4 py-2 font-bold text-amber-300 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => openLogsWithParams({ ermes_code: row.ermes_code })}
-                          title={`Abrir código ${row.ermes_code} en el Visor de Registros`}
-                          className="inline-flex items-center gap-1 hover:text-cyan-300 underline-offset-2 hover:underline"
-                        >
-                          {row.ermes_code}
-                          <ExternalLink className="w-3 h-3 opacity-60" />
-                        </button>
-                      </td>
-                      <td className="px-4 py-2 text-right font-bold text-slate-100 whitespace-nowrap">
-                        {row.count.toLocaleString()}
-                      </td>
-                      <td className="px-4 py-2 text-right text-cyan-300 whitespace-nowrap">
-                        {row.percentage.toFixed(2)}%
-                      </td>
-                      <td className="px-4 py-2 whitespace-nowrap">
-                        <AlarmBadge category={row.alarm_category} label={row.alarm_category_label} />
-                      </td>
-                      <td className="px-4 py-2 whitespace-nowrap text-slate-400">
-                        <span className="text-blue-300">{row.primary_host || "—"}</span>
-                        {row.original_severity ? ` · ${row.original_severity}` : ""}
-                      </td>
-                      <td className="px-4 py-2 font-sans text-slate-300 max-w-md truncate" title={row.sample_message}>
-                        {row.sample_message || "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            {pagedRawCodes.length > 0 ? (
+              <>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs text-slate-300">
+                    <thead className="bg-slate-950 text-[11px] uppercase text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th className="px-4 py-2.5">Código Ermes</th>
+                        <th className="px-4 py-2.5 text-right">Repeticiones</th>
+                        <th className="px-4 py-2.5 text-right">% del Total</th>
+                        <th className="px-4 py-2.5">Categoría</th>
+                        <th className="px-4 py-2.5">Subsistema / Severidad GE</th>
+                        <th className="px-4 py-2.5">Muestra del Mensaje</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 font-mono">
+                      {pagedRawCodes.map((row) => (
+                        <tr key={row.ermes_code} className="hover:bg-slate-800/40 transition-colors">
+                          <td className="px-4 py-2 font-bold text-amber-300 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openLogsWithParams({ ermes_code: row.ermes_code })}
+                              title={`Abrir código ${row.ermes_code} en el Visor de Registros`}
+                              className="inline-flex items-center gap-1 hover:text-cyan-300 underline-offset-2 hover:underline"
+                            >
+                              {row.ermes_code}
+                              <ExternalLink className="w-3 h-3 opacity-60" />
+                            </button>
+                          </td>
+                          <td className="px-4 py-2 text-right font-bold text-slate-100 whitespace-nowrap">
+                            {row.count.toLocaleString()}
+                          </td>
+                          <td className="px-4 py-2 text-right text-cyan-300 whitespace-nowrap">
+                            {row.percentage.toFixed(2)}%
+                          </td>
+                          <td className="px-4 py-2 whitespace-nowrap">
+                            <AlarmBadge category={row.alarm_category} label={row.alarm_category_label} />
+                          </td>
+                          <td className="px-4 py-2 whitespace-nowrap text-slate-400">
+                            <span className="text-blue-300">{row.primary_host || "—"}</span>
+                            {row.original_severity ? ` · ${row.original_severity}` : ""}
+                          </td>
+                          <td className="px-4 py-2 font-sans text-slate-300 max-w-md truncate" title={row.sample_message}>
+                            {row.sample_message || "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <PaginationBar
+                  totalItems={filteredRawCodes.length}
+                  currentPage={rawPage}
+                  pageSize={rawPageSize}
+                  pageSizeOptions={[15, 25, 50, 100]}
+                  itemLabel="códigos"
+                  onPageChange={setRawPage}
+                  onPageSizeChange={(sz) => {
+                    setRawPageSize(sz)
+                    setRawPage(1)
+                  }}
+                />
+              </>
+            ) : (
+              <div className="p-8 text-center text-xs text-slate-400 font-mono">
+                No se encontraron códigos Ermes con los filtros aplicados.
+              </div>
+            )}
           </Card>
         </div>
       )}
@@ -1787,84 +2401,154 @@ export function CTDiagnosticsSummary({
             </span>
           </div>
 
+          {/* Barra de búsqueda y filtro de Referencias GE */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-3 rounded-xl bg-slate-950/75 border border-slate-800">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5" />
+              <Input
+                type="text"
+                placeholder="Buscar referencia, código Ermes, sección del manual o parámetro..."
+                value={refSearch}
+                onChange={(e) => setRefSearch(e.target.value)}
+                className="pl-9 pr-8 bg-slate-900 h-9 text-xs"
+              />
+              {refSearch && (
+                <button
+                  type="button"
+                  onClick={() => setRefSearch("")}
+                  className="absolute right-2.5 top-2.5 text-slate-500 hover:text-slate-200"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+              {[
+                { key: "" as AlarmCategoryFilterValue, label: "Todas" },
+                { key: "CRITICAL" as AlarmCategoryFilterValue, label: "Críticas" },
+                { key: "MAJOR" as AlarmCategoryFilterValue, label: "Mayores" },
+                { key: "WARNING" as AlarmCategoryFilterValue, label: "Advertencias" },
+              ].map((opt) => (
+                <button
+                  key={opt.key || "all"}
+                  type="button"
+                  onClick={() => setRefCategoryFilter(opt.key)}
+                  className={`px-2.5 py-1 rounded-lg border transition-colors ${
+                    refCategoryFilter === opt.key
+                      ? "bg-blue-950/80 text-blue-200 border-blue-500/70"
+                      : "bg-slate-900 text-slate-400 border-slate-800 hover:border-slate-600"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+              {(refSearch || refCategoryFilter) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRefSearch("")
+                    setRefCategoryFilter("")
+                  }}
+                  className="text-slate-400 hover:text-white underline ml-1"
+                >
+                  Limpiar
+                </button>
+              )}
+            </div>
+          </div>
+
           {/* Parámetros y Ventanas Versionadas */}
           <div className="space-y-2.5">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
               <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-400" />
-              Parámetros y Ventanas Temporales Registradas en esta Ejecución
+              Parámetros y Ventanas Temporales Registradas ({filteredThresholds.length} de{" "}
+              {knowledge_base.threshold_descriptors.length})
             </h4>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {knowledge_base.threshold_descriptors.map((td) => (
-                <div
-                  key={td.key}
-                  className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-slate-200">{td.label}</span>
-                    <span className="px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-700/50 font-mono text-xs font-bold shrink-0">
-                      {td.value} {td.unit}
-                    </span>
+            {filteredThresholds.length > 0 ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {filteredThresholds.map((td) => (
+                  <div
+                    key={td.key}
+                    className="p-3 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-200">{td.label}</span>
+                      <span className="px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-700/50 font-mono text-xs font-bold shrink-0">
+                        {td.value} {td.unit}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-snug">{td.purpose}</p>
                   </div>
-                  <p className="text-[11px] text-slate-400 leading-snug">{td.purpose}</p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 font-mono">
+                Ningún parámetro coincide con &ldquo;{refSearch}&rdquo;.
+              </div>
+            )}
           </div>
 
           {/* Catálogo Oficial de Referencias Técnicas GE */}
           <div className="space-y-2.5">
             <h4 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
               <BookOpen className="w-3.5 h-3.5 text-blue-400" />
-              Referencias Oficiales del Manual {knowledge_base.primary_manual}
+              Referencias Oficiales del Manual {knowledge_base.primary_manual} ({filteredManualReferences.length} de{" "}
+              {knowledge_base.manual_references.length})
             </h4>
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-              {knowledge_base.manual_references.map((ref) => (
-                <div
-                  key={ref.id}
-                  className="p-3.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      <span className="px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800/60 font-mono text-[10px] font-bold">
-                        {ref.id}
-                      </span>
-                      <AlarmBadge category={ref.default_alarm_category} />
+            {filteredManualReferences.length > 0 ? (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                {filteredManualReferences.map((ref) => (
+                  <div
+                    key={ref.id}
+                    className="p-3.5 rounded-lg bg-slate-950/80 border border-slate-800 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded bg-blue-950 text-blue-300 border border-blue-800/60 font-mono text-[10px] font-bold">
+                          {ref.id}
+                        </span>
+                        <AlarmBadge category={ref.default_alarm_category} />
+                      </div>
+                      {ref.confirmation_required && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/40 font-mono text-[10px]">
+                          Requiere verificación en equipo
+                        </span>
+                      )}
                     </div>
-                    {ref.confirmation_required && (
-                      <span className="px-1.5 py-0.5 rounded bg-amber-950/70 text-amber-300 border border-amber-700/40 font-mono text-[10px]">
-                        Requiere verificación en equipo
-                      </span>
-                    )}
-                  </div>
-                  <div>
-                    <div className="text-xs font-bold text-slate-100">{ref.title}</div>
-                    <div className="text-[11px] font-mono text-blue-300/90 mt-0.5">
-                      {ref.manual_document} — {ref.section}
+                    <div>
+                      <div className="text-xs font-bold text-slate-100">{ref.title}</div>
+                      <div className="text-[11px] font-mono text-blue-300/90 mt-0.5">
+                        {ref.manual_document} — {ref.section}
+                      </div>
                     </div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                      <span className="text-slate-500">Códigos:</span>
+                      {ref.ermes_codes.map((c) => (
+                        <button
+                          key={c}
+                          type="button"
+                          onClick={() => openLogsWithParams({ ermes_code: c })}
+                          title={`Filtrar código ${c} en el Visor de Registros`}
+                          className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-800 hover:border-amber-500/60 hover:text-amber-200 transition-colors"
+                        >
+                          {c}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
+                      <strong className="text-slate-200">Impacto operativo:</strong> {ref.impact_summary}
+                    </p>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      <strong className="text-cyan-300">Guía de verificación:</strong> {ref.verification_guidance}
+                    </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                    <span className="text-slate-500">Códigos:</span>
-                    {ref.ermes_codes.map((c) => (
-                      <button
-                        key={c}
-                        type="button"
-                        onClick={() => openLogsWithParams({ ermes_code: c })}
-                        title={`Filtrar código ${c} en el Visor de Registros`}
-                        className="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 border border-slate-800 hover:border-amber-500/60 hover:text-amber-200 transition-colors"
-                      >
-                        {c}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-[11px] text-slate-300 leading-relaxed">
-                    <strong className="text-slate-200">Impacto operativo:</strong> {ref.impact_summary}
-                  </p>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    <strong className="text-cyan-300">Guía de verificación:</strong> {ref.verification_guidance}
-                  </p>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-4 rounded-lg bg-slate-950/60 border border-slate-800 text-xs text-slate-400 font-mono text-center">
+                No existen referencias técnicas que coincidan con el filtro aplicado.
+              </div>
+            )}
           </div>
 
           {/* Reglas Metodológicas */}
