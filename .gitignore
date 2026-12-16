@@ -13,6 +13,7 @@ build/
 
 # Binaries & logs
 backend/server
+backend/storage/
 *.log
 backend/*.log
 

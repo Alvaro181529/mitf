@@ -22,6 +22,7 @@ import {
   Layers,
   Table2,
   BookOpen,
+  HardDrive,
   LucideIcon
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
@@ -290,6 +291,20 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
 ]
 
 export const COMMON_NAV_ITEMS: NavItemConfig[] = [
+  {
+    href: "/assets",
+    label: "Activos & Evidencias",
+    shortLabel: "Activos",
+    icon: HardDrive,
+    description: "Catálogo de equipos (assets) vinculados a telemetría y bóveda privada de evidencias",
+  },
+  {
+    href: "/access",
+    label: "Usuarios & RBAC",
+    shortLabel: "Seguridad",
+    icon: ShieldCheck,
+    description: "Cuentas individuales, matriz de 6 roles SIGNA, sesiones y auditoría inmutable",
+  },
   {
     href: "/snapshots",
     label: "Snapshots & BD Sync",

@@ -1,0 +1,374 @@
+// Cliente API para Autenticación RBAC (US-18), Catálogo de Activos y Auditoría (US-19) y Evidencias Privadas (US-20)
+
+const BASE_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"
+
+export type UserRole =
+  | "direccion"
+  | "campo"
+  | "continuidad"
+  | "nivel2"
+  | "desarrollo"
+  | "externo"
+
+export interface AuthUser {
+  id: number
+  username: string
+  email: string
+  full_name: string
+  role: UserRole
+  role_label: string
+  organization: string
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface UserSessionInfo {
+  id: string
+  user_id: number
+  expires_at: string
+  revoked_at?: string | null
+  user_agent?: string
+  ip_address?: string
+  created_at: string
+}
+
+export interface RoleDescriptor {
+  role: UserRole
+  display_name: string
+  reference_owner: string
+  summary: string
+  restrictions: string[]
+  permissions: string[]
+}
+
+export interface AssetRecord {
+  id: number
+  asset_code: string
+  site: string
+  client_name: string
+  modality: "CT" | "MRI" | "XR" | "ANGIO" | string
+  manufacturer: string
+  model: string
+  serial_number: string
+  operational_status: "OPERATIONAL" | "DEGRADED" | "DOWN" | "MAINTENANCE" | string
+  server_config_id?: number | null
+  location_detail?: string
+  notes?: string
+  is_active: boolean
+  created_by?: number | null
+  created_at: string
+  updated_at: string
+}
+
+export interface AttachmentRecord {
+  id: string
+  work_order_id?: number | null
+  intervention_id?: number | null
+  asset_id?: number | null
+  original_name: string
+  safe_filename: string
+  mime_type: string
+  size_bytes: number
+  sha256: string
+  uploaded_by: number
+  uploaded_by_name?: string
+  shared_with_external: boolean
+  created_at: string
+}
+
+export interface AuditEventRecord {
+  id: number
+  actor_user_id?: number | null
+  actor_username?: string
+  actor_role?: string
+  entity_type: string
+  entity_id: string
+  action: string
+  changes?: Record<string, unknown>
+  ip_address?: string
+  created_at: string
+}
+
+function authHeaders(token: string | null): HeadersInit {
+  const headers: Record<string, string> = {}
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`
+  }
+  return headers
+}
+
+async function parseJsonOrThrow<T>(res: Response): Promise<T> {
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    const err = new Error(data.error || data.message || `HTTP ${res.status}`) as Error & {
+      status?: number
+    }
+    err.status = res.status
+    throw err
+  }
+  return data as T
+}
+
+// ---------- US-18: Auth & RBAC ----------
+
+export async function loginUser(
+  identifier: string,
+  password: string
+): Promise<{
+  token: string
+  session_id: string
+  expires_at: string
+  user: AuthUser
+  permissions: string[]
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ identifier, password }),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function logoutUser(token: string): Promise<void> {
+  await fetch(`${BASE_URL}/api/v1/auth/logout`, {
+    method: "POST",
+    headers: authHeaders(token),
+  }).catch(() => {})
+}
+
+export async function logoutAllSessions(token: string): Promise<{ revoked_sessions: number }> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/logout-all`, {
+    method: "POST",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchCurrentAuth(token: string): Promise<{
+  user: AuthUser
+  session: UserSessionInfo
+  permissions: string[]
+  sessions: UserSessionInfo[]
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/me`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchRBACMatrix(token: string): Promise<{
+  current_role: UserRole
+  roles: RoleDescriptor[]
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/auth/rbac-matrix`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchUsers(token: string): Promise<{ total: number; data: AuthUser[] }> {
+  const res = await fetch(`${BASE_URL}/api/v1/users`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createUser(
+  token: string,
+  payload: {
+    username: string
+    email: string
+    full_name: string
+    role: UserRole
+    organization: string
+    password: string
+  }
+): Promise<{ data: AuthUser }> {
+  const res = await fetch(`${BASE_URL}/api/v1/users`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateUser(
+  token: string,
+  id: number,
+  payload: {
+    full_name?: string
+    role?: UserRole
+    organization?: string
+    is_active?: boolean
+    password?: string
+  }
+): Promise<{ data: AuthUser }> {
+  const res = await fetch(`${BASE_URL}/api/v1/users/${id}`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchAuditEvents(
+  token: string,
+  params?: { entity_type?: string; action?: string; limit?: number }
+): Promise<{ total: number; data: AuditEventRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/audit-events`)
+  if (params?.entity_type) url.searchParams.set("entity_type", params.entity_type)
+  if (params?.action) url.searchParams.set("action", params.action)
+  if (params?.limit) url.searchParams.set("limit", String(params.limit))
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-19: Catálogo de Activos ----------
+
+export async function fetchAssets(
+  token: string,
+  params?: {
+    modality?: string
+    manufacturer?: string
+    site?: string
+    status?: string
+    search?: string
+  }
+): Promise<{ total: number; data: AssetRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/assets`)
+  if (params?.modality) url.searchParams.set("modality", params.modality)
+  if (params?.manufacturer) url.searchParams.set("manufacturer", params.manufacturer)
+  if (params?.site) url.searchParams.set("site", params.site)
+  if (params?.status) url.searchParams.set("status", params.status)
+  if (params?.search) url.searchParams.set("search", params.search)
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createAsset(
+  token: string,
+  payload: Partial<AssetRecord>
+): Promise<{ data: AssetRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/assets`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateAsset(
+  token: string,
+  id: number,
+  payload: Partial<AssetRecord>
+): Promise<{ data: AssetRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/assets/${id}`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-20: Almacenamiento Privado de Evidencias ----------
+
+export async function fetchAttachments(
+  token: string,
+  params?: { asset_id?: number; work_order_id?: number; intervention_id?: number }
+): Promise<{ total: number; max_bytes: number; data: AttachmentRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/attachments`)
+  if (params?.asset_id) url.searchParams.set("asset_id", String(params.asset_id))
+  if (params?.work_order_id) url.searchParams.set("work_order_id", String(params.work_order_id))
+  if (params?.intervention_id) url.searchParams.set("intervention_id", String(params.intervention_id))
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export function uploadAttachment(
+  token: string,
+  file: File,
+  opts: {
+    asset_id?: number
+    work_order_id?: number
+    shared_with_external?: boolean
+    onProgress?: (pct: number) => void
+  }
+): Promise<{ data: AttachmentRecord; max_bytes: number }> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData()
+    if (opts.asset_id) fd.append("asset_id", String(opts.asset_id))
+    if (opts.work_order_id) fd.append("work_order_id", String(opts.work_order_id))
+    if (opts.shared_with_external) fd.append("shared_with_external", "true")
+    fd.append("file", file)
+
+    const xhr = new XMLHttpRequest()
+    xhr.open("POST", `${BASE_URL}/api/v1/attachments`)
+    xhr.setRequestHeader("Authorization", `Bearer ${token}`)
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && opts.onProgress) {
+        opts.onProgress(Math.round((ev.loaded / ev.total) * 100))
+      }
+    }
+
+    xhr.onload = () => {
+      try {
+        const parsed = JSON.parse(xhr.responseText || "{}")
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed)
+        } else {
+          reject(new Error(parsed.error || `HTTP ${xhr.status}: Error subiendo evidencia`))
+        }
+      } catch {
+        reject(new Error(`HTTP ${xhr.status}: Respuesta inválida al subir evidencia`))
+      }
+    }
+
+    xhr.onerror = () => reject(new Error("Error de red al subir la evidencia"))
+    xhr.send(fd)
+  })
+}
+
+export async function downloadAttachmentBlob(
+  token: string,
+  attachmentId: string,
+  inline = false
+): Promise<{ blob: Blob; contentType: string }> {
+  const qs = inline ? "?inline=1" : ""
+  const res = await fetch(`${BASE_URL}/api/v1/attachments/${attachmentId}/download${qs}`, {
+    headers: authHeaders(token),
+    cache: "no-store",
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error || `HTTP ${res.status}: Acceso denegado o archivo no disponible`)
+  }
+  const blob = await res.blob()
+  return { blob, contentType: res.headers.get("Content-Type") || blob.type }
+}
+
+export async function updateAttachmentSharing(
+  token: string,
+  attachmentId: string,
+  sharedWithExternal: boolean
+): Promise<{ data: AttachmentRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/attachments/${attachmentId}/sharing`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ shared_with_external: sharedWithExternal }),
+  })
+  return parseJsonOrThrow(res)
+}

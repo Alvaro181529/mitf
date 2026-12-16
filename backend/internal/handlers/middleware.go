@@ -37,7 +37,7 @@ func CORSMiddleware(next http.Handler) http.Handler {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS, HEAD")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, Accept, Origin")
-		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Type, X-Response-Time-Ms, Server-Timing, X-Cache")
+		w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Type, Content-Disposition, X-Response-Time-Ms, Server-Timing, X-Cache, X-Attachment-SHA256")
 
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

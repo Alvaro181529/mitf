@@ -8,6 +8,8 @@ import (
 	"mitfv2/internal/database"
 	"mitfv2/internal/handlers"
 	"mitfv2/internal/sshclient"
+	"mitfv2/models"
+	"mitfv2/services"
 )
 
 func main() {
@@ -20,14 +22,24 @@ func main() {
 
 	sshClient := sshclient.NewSSHClient()
 
-	// Configurar repositorio ATREC con persistencia PostgreSQL (o fallback en memoria si BD no está disponible)
+	// Configurar repositorio ATREC y Field Service (US-18..US-20) con PostgreSQL o fallback en memoria
 	var atrecRepo database.ATRECRepository
+	var fieldRepo database.FieldServiceRepository
 	if dbRepo != nil && dbRepo.GetDB() != nil {
 		atrecRepo = database.NewPostgresATRECRepository(dbRepo.GetDB())
+		fieldRepo = database.NewPostgresFieldServiceRepository(dbRepo.GetDB())
 		log.Println("[ATREC] Repositorio ATREC persistente en PostgreSQL activo")
+		log.Println("[FIELD SERVICE] Repositorio RBAC, Activos, Evidencias y Auditoría en PostgreSQL activo")
 	} else {
 		atrecRepo = database.NewMemoryATRECRepository()
+		fieldRepo = database.NewMemoryFieldServiceRepository()
 		log.Println("[ATREC WARNING] Usando repositorio ATREC en memoria (fallback sin PostgreSQL)")
+		log.Println("[FIELD SERVICE WARNING] Usando repositorio RBAC/Activos/Evidencias en memoria (fallback sin PostgreSQL)")
+	}
+
+	attStorage, err := services.NewAttachmentStorage(config.AttachmentsStorageDir, config.AttachmentsMaxBytes)
+	if err != nil {
+		log.Fatalf("[FATAL] No se pudo inicializar almacenamiento privado de evidencias: %v", err)
 	}
 
 	logHandler := handlers.NewLogHandler(sshClient, dbRepo)
@@ -35,6 +47,9 @@ func main() {
 	mriHandler := handlers.NewMRIHandler(sshClient, dbRepo)
 	atrecHandler := handlers.NewATRECHandler(atrecRepo)
 	configHandler := handlers.NewConfigHandler(dbRepo)
+	authHandler := handlers.NewAuthHandler(fieldRepo)
+	assetsHandler := handlers.NewAssetsHandler(fieldRepo, authHandler)
+	attachmentsHandler := handlers.NewAttachmentsHandler(fieldRepo, attStorage, authHandler)
 
 	mux := http.NewServeMux()
 
@@ -135,6 +150,30 @@ func main() {
 	mux.HandleFunc("/api/v1/atrec/tickets/", atrecHandler.TicketsRouter)
 	mux.HandleFunc("/api/atrec/tickets", atrecHandler.TicketsRouter)
 	mux.HandleFunc("/api/atrec/tickets/", atrecHandler.TicketsRouter)
+
+	// ==============================================================
+	// Endpoints V1: Autenticación Real, RBAC (6 roles), Activos y Evidencias Privadas (US-18..US-20)
+	// ==============================================================
+	mux.HandleFunc("/api/v1/auth/login", authHandler.LoginHandler)
+	mux.HandleFunc("/api/v1/auth/logout", authHandler.RequireAuth(authHandler.LogoutHandler))
+	mux.HandleFunc("/api/v1/auth/logout-all", authHandler.RequireAuth(authHandler.LogoutAllHandler))
+	mux.HandleFunc("/api/v1/auth/me", authHandler.RequireAuth(authHandler.MeHandler))
+	mux.HandleFunc("/api/v1/auth/rbac-matrix", authHandler.RequireAuth(authHandler.RBACMatrixHandler))
+	mux.HandleFunc("/api/v1/users", authHandler.UsersRouter)
+	mux.HandleFunc("/api/v1/users/", authHandler.UsersRouter)
+	mux.HandleFunc("/api/v1/audit-events", authHandler.RequirePermission(models.PermAuditRead, authHandler.AuditEventsHandler))
+
+	mux.HandleFunc("/api/v1/assets", assetsHandler.AssetsRouter)
+	mux.HandleFunc("/api/v1/assets/", assetsHandler.AssetsRouter)
+	mux.HandleFunc("/api/assets", assetsHandler.AssetsRouter)
+	mux.HandleFunc("/api/assets/", assetsHandler.AssetsRouter)
+
+	mux.HandleFunc("/api/v1/attachments", attachmentsHandler.AttachmentsRouter)
+	mux.HandleFunc("/api/v1/attachments/", attachmentsHandler.AttachmentsRouter)
+	mux.HandleFunc("/api/attachments", attachmentsHandler.AttachmentsRouter)
+	mux.HandleFunc("/api/attachments/", attachmentsHandler.AttachmentsRouter)
+	mux.HandleFunc("/attachments", attachmentsHandler.AttachmentsRouter)
+	mux.HandleFunc("/attachments/", attachmentsHandler.AttachmentsRouter)
 
 	// Aplicar middleware CORS
 	serverHandler := handlers.CORSMiddleware(mux)

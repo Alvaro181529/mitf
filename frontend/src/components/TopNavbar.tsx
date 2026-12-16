@@ -3,7 +3,8 @@
 import React from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useApp } from "@/context/AppContext"
-import { Menu, Server, Magnet, Activity } from "lucide-react"
+import { useAuth } from "@/context/AuthContext"
+import { Menu, Server, Magnet, Activity, LogIn, LogOut, ShieldCheck } from "lucide-react"
 import Link from "next/link"
 import { SUPPORTED_MODALITIES } from "@/config/modalities"
 import { EquipmentModality } from "@/types"
@@ -20,6 +21,7 @@ export function TopNavbar() {
     activeModality,
     setActiveModality,
   } = useApp()
+  const { user, isAuthenticated, logout } = useAuth()
 
   const currentConfig = selectedServerId
     ? serverList.find((s) => s.id === selectedServerId) ||
@@ -190,6 +192,24 @@ export function TopNavbar() {
         desc: "Trazas de jedi_can_at_error.log y das_errors.log",
       }
     }
+    if (pathname?.startsWith("/login")) {
+      return {
+        title: "Acceso Individual MITF Field Service",
+        desc: "Autenticación con credenciales cifradas (bcrypt), sesiones revocables y permisos RBAC",
+      }
+    }
+    if (pathname?.startsWith("/assets")) {
+      return {
+        title: "Catálogo de Activos & Evidencias Privadas",
+        desc: "Inventario de equipos vinculado a telemetría CT/MRI y bóveda de adjuntos con validación SHA-256",
+      }
+    }
+    if (pathname?.startsWith("/access")) {
+      return {
+        title: "Usuarios, Matriz RBAC (6 Roles) & Auditoría",
+        desc: "Gestión de cuentas individuales, sesiones revocables y bitácora inmutable en UTC",
+      }
+    }
     if (pathname?.startsWith("/snapshots")) {
       return {
         title: "Snapshots & Base de Datos",
@@ -302,6 +322,40 @@ export function TopNavbar() {
           </span>
           <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
         </Link>
+
+        {/* Indicador de Sesión Individual / RBAC (US-18) */}
+        {isAuthenticated && user ? (
+          <div className="flex items-center gap-1.5 shrink-0">
+            <Link
+              href="/access"
+              className="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 px-2.5 py-1.5 rounded-lg text-slate-200 transition-colors"
+              title={`${user.full_name} (${user.role_label}) — Ver permisos y sesiones`}
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+              <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
+              <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
+                {user.role}
+              </span>
+            </Link>
+            <button
+              type="button"
+              onClick={() => void logout()}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/50 border border-slate-800 transition-colors"
+              title="Cerrar sesión (revocar token)"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <Link
+            href="/login"
+            className="flex items-center gap-1.5 text-xs bg-cyan-600 hover:bg-cyan-500 text-white font-semibold px-2.5 sm:px-3 py-1.5 rounded-lg transition-colors shrink-0"
+            title="Iniciar sesión con cuenta individual SIGNA"
+          >
+            <LogIn className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Ingresar</span>
+          </Link>
+        )}
       </div>
     </header>
   )

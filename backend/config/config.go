@@ -52,6 +52,13 @@ var (
 	DBPassword string = "postgres"
 	DBName     string = "mitfv2_db"
 	DBSSLMode  string = "disable"
+
+	// ============================================================================
+	// VARIABLES DE SEGURIDAD, SESIONES Y ALMACENAMIENTO PRIVADO (US-18..US-20)
+	// ============================================================================
+	AuthSessionTTLHours   int    = 24
+	AttachmentsStorageDir string = "./storage/attachments"
+	AttachmentsMaxBytes   int64  = 50 * 1024 * 1024 // 50 MB por defecto
 )
 
 // LoadConfig carga las variables de entorno desde un archivo .env si existe,
@@ -124,8 +131,24 @@ func LoadConfig() {
 		DBSSLMode = val
 	}
 
+	// Seguridad, sesiones y almacenamiento privado de evidencias (US-18..US-20)
+	if val := os.Getenv("AUTH_SESSION_TTL_HOURS"); val != "" {
+		if h, err := strconv.Atoi(val); err == nil && h > 0 {
+			AuthSessionTTLHours = h
+		}
+	}
+	if val := os.Getenv("ATTACHMENTS_STORAGE_DIR"); val != "" {
+		AttachmentsStorageDir = val
+	}
+	if val := os.Getenv("ATTACHMENTS_MAX_BYTES"); val != "" {
+		if b, err := strconv.ParseInt(val, 10, 64); err == nil && b > 0 {
+			AttachmentsMaxBytes = b
+		}
+	}
+
 	log.Printf("[CONFIG] Servidor SSH configurado: %s@%s:%d (Modo: %s) | Ruta remota de logs: %s", SSHUser, SSHHost, SSHPort, SSHMode, RemoteLogPath)
 	log.Printf("[CONFIG] Base de datos PostgreSQL: %s@%s:%d/%s (sslmode=%s)", DBUser, DBHost, DBPort, DBName, DBSSLMode)
+	log.Printf("[CONFIG] Evidencias privadas: dir=%s | max_bytes=%d | session_ttl=%dh", AttachmentsStorageDir, AttachmentsMaxBytes, AuthSessionTTLHours)
 }
 
 // GetDSN genera la cadena de conexión para PostgreSQL.

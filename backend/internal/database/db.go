@@ -316,6 +316,11 @@ func (r *DBRepository) migrate() error {
 		return err
 	}
 
+	// Migraciones del módulo Field Service Mobile (US-18, US-19, US-20)
+	if _, err := tx.Exec(FieldServiceMigrationSQL); err != nil {
+		return fmt.Errorf("error en migración Field Service: %w", err)
+	}
+
 	return tx.Commit()
 }
 
