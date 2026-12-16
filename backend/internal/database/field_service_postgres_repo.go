@@ -44,7 +44,19 @@ func (r *PostgresFieldServiceRepository) SeedDefaultData() error {
 				return fmt.Errorf("error sembrando usuario %s: %w", spec.Username, err)
 			}
 		}
-		log.Println("[AUTH SEED] 6 usuarios iniciales RBAC (SIGNA) sembrados en PostgreSQL con bcrypt")
+		log.Println("[AUTH SEED] Cuenta maestra y 6 usuarios iniciales RBAC (SIGNA) sembrados en PostgreSQL con bcrypt")
+	} else {
+		// Garantizar que la cuenta maestra configurada siempre exista en entornos ya inicializados
+		if seeds := DefaultSeedUsers(); len(seeds) > 0 {
+			master := seeds[0]
+			if hash, err := HashPassword(master.Password); err == nil {
+				_, _ = r.db.Exec(`
+					INSERT INTO users (username, email, full_name, role, organization, password_hash, is_active, created_at, updated_at)
+					VALUES ($1, $2, $3, $4, $5, $6, true, $7, $7)
+					ON CONFLICT (username) DO NOTHING
+				`, strings.ToLower(master.Username), strings.ToLower(master.Email), master.FullName, string(master.Role), master.Organization, hash, time.Now().UTC())
+			}
+		}
 	}
 
 	var assetCount int

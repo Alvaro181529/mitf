@@ -90,7 +90,11 @@ func TestUS18_BcryptAuthRevocableSessionsAndSixRoleRBAC(t *testing.T) {
 		t.Fatalf("/auth/me sin token esperaba 401, obtenido %d", recMeNoAuth.Code)
 	}
 
-	// 3. Login real de los 6 roles y verificación de matriz RBAC en servidor
+	// 3. Login real de la cuenta maestra + los 6 roles y verificación de matriz RBAC en servidor
+	_, masterResp := loginTestUser(t, mux, "admin", "MitfMaster2026!")
+	if masterUser, ok := masterResp["user"].(map[string]interface{}); !ok || masterUser["role"] != "direccion" {
+		t.Fatalf("la cuenta maestra admin debe tener rol direccion, obtenido: %#v", masterResp["user"])
+	}
 	manuelTok, manuelResp := loginTestUser(t, mux, "manuel", "Signa2026!")
 	if _, hasHash := manuelResp["user"].(map[string]interface{})["password_hash"]; hasHash {
 		t.Fatalf("password_hash NUNCA debe exponerse en JSON")

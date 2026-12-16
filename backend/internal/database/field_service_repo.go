@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"mitfv2/config"
 	"mitfv2/models"
 
 	"golang.org/x/crypto/bcrypt"
@@ -144,14 +145,39 @@ type SeedUserSpec struct {
 }
 
 func DefaultSeedUsers() []SeedUserSpec {
+	masterUser := strings.TrimSpace(strings.ToLower(config.AuthMasterUser))
+	if masterUser == "" {
+		masterUser = "admin"
+	}
+	masterPass := config.AuthMasterPassword
+	if masterPass == "" {
+		masterPass = "MitfMaster2026!"
+	}
+	defaultPass := config.AuthDefaultPassword
+	if defaultPass == "" {
+		defaultPass = "Signa2026!"
+	}
+	externalPass := config.AuthExternalPassword
+	if externalPass == "" {
+		externalPass = "Externo2026!"
+	}
+
 	return []SeedUserSpec{
+		{
+			Username:     masterUser,
+			Email:        masterUser + "@signa.local",
+			FullName:     "Administrador Maestro MITF",
+			Role:         models.RoleDireccion,
+			Organization: "SIGNA Master",
+			Password:     masterPass,
+		},
 		{
 			Username:     "manuel",
 			Email:        "manuel@signa.local",
 			FullName:     "Manuel (Dirección SIGNA)",
 			Role:         models.RoleDireccion,
 			Organization: "SIGNA",
-			Password:     "Signa2026!",
+			Password:     defaultPass,
 		},
 		{
 			Username:     "jhonathan",
@@ -159,7 +185,7 @@ func DefaultSeedUsers() []SeedUserSpec {
 			FullName:     "Jhonathan (Ingeniería de Campo)",
 			Role:         models.RoleCampo,
 			Organization: "SIGNA",
-			Password:     "Signa2026!",
+			Password:     defaultPass,
 		},
 		{
 			Username:     "walter",
@@ -167,7 +193,7 @@ func DefaultSeedUsers() []SeedUserSpec {
 			FullName:     "Walter (Continuidad Técnica)",
 			Role:         models.RoleContinuidad,
 			Organization: "SIGNA",
-			Password:     "Signa2026!",
+			Password:     defaultPass,
 		},
 		{
 			Username:     "daniel",
@@ -175,7 +201,7 @@ func DefaultSeedUsers() []SeedUserSpec {
 			FullName:     "Daniel (Soporte Nivel 2 GE/Philips)",
 			Role:         models.RoleNivel2,
 			Organization: "Nivel 2 Especializado",
-			Password:     "Signa2026!",
+			Password:     defaultPass,
 		},
 		{
 			Username:     "alvaro",
@@ -183,7 +209,7 @@ func DefaultSeedUsers() []SeedUserSpec {
 			FullName:     "Álvaro (Desarrollo MITF)",
 			Role:         models.RoleDesarrollo,
 			Organization: "SIGNA TI",
-			Password:     "Signa2026!",
+			Password:     defaultPass,
 		},
 		{
 			Username:     "servitronic",
@@ -191,7 +217,7 @@ func DefaultSeedUsers() []SeedUserSpec {
 			FullName:     "SERVITRONIC (Soporte Externo)",
 			Role:         models.RoleExterno,
 			Organization: "SERVITRONIC",
-			Password:     "Externo2026!",
+			Password:     externalPass,
 		},
 	}
 }

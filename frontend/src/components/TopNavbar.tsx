@@ -21,7 +21,14 @@ export function TopNavbar() {
     activeModality,
     setActiveModality,
   } = useApp()
-  const { user, isAuthenticated, logout } = useAuth()
+  const { user, isAuthenticated, logout, hasPermission } = useAuth()
+  const canReadTelemetry = hasPermission("telemetry:read")
+  const canManageServers = hasPermission("assets:write") || hasPermission("users:manage")
+
+  const handleLogout = async () => {
+    await logout()
+    router.replace("/login")
+  }
 
   const currentConfig = selectedServerId
     ? serverList.find((s) => s.id === selectedServerId) ||
@@ -273,7 +280,8 @@ export function TopNavbar() {
 
       {/* Columna Derecha: Switcher + Indicador de Servidor */}
       <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {/* Switcher Rápido de Modalidad en el Header */}
+        {/* Switcher Rápido de Modalidad en el Header (solo internos con telemetry:read) */}
+        {canReadTelemetry && (
         <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5 shrink-0">
           <button
             type="button"
@@ -302,12 +310,14 @@ export function TopNavbar() {
             <span>Resonador</span>
           </button>
         </div>
+        )}
 
-        {/* Indicador de Servidor Activo con Link directo a Configuración */}
+        {/* Indicador de Servidor Activo (solo internos con telemetry:read) */}
+        {canReadTelemetry && (
         <Link
-          href="/servers"
+          href={canManageServers ? "/servers" : "/"}
           className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
-          title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label}) - Clic para gestionar servidores SSH`}
+          title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label})`}
         >
           <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
           <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
@@ -322,6 +332,7 @@ export function TopNavbar() {
           </span>
           <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
         </Link>
+        )}
 
         {/* Indicador de Sesión Individual / RBAC (US-18) */}
         {isAuthenticated && user ? (
@@ -339,7 +350,7 @@ export function TopNavbar() {
             </Link>
             <button
               type="button"
-              onClick={() => void logout()}
+              onClick={() => void handleLogout()}
               className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/50 border border-slate-800 transition-colors"
               title="Cerrar sesión (revocar token)"
             >

@@ -3,10 +3,11 @@
 import React, { useState } from "react"
 import { useRouter } from "next/navigation"
 import { useAuth } from "@/context/AuthContext"
+import { getDefaultRouteForRole, sanitizeNextPath } from "@/lib/routeAccess"
 import { Card } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { Lock, User, ShieldCheck, AlertCircle, LogIn } from "lucide-react"
+import { Lock, User, ShieldCheck, AlertCircle, LogIn, HeartPulse } from "lucide-react"
 
 export default function LoginPage() {
   const router = useRouter()
@@ -17,6 +18,20 @@ export default function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const resolveDestination = (role?: typeof user extends null ? never : NonNullable<typeof user>["role"]) => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search)
+      const next = sanitizeNextPath(params.get("next"))
+      if (next && role !== "externo") {
+        return next
+      }
+      if (next && role === "externo" && (next.startsWith("/assets") || next.startsWith("/access"))) {
+        return next
+      }
+    }
+    return getDefaultRouteForRole(role)
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!identifier.trim() || !password) {
@@ -26,8 +41,8 @@ export default function LoginPage() {
     try {
       setSubmitting(true)
       setError(null)
-      await login(identifier.trim(), password)
-      router.push("/assets")
+      const loggedUser = await login(identifier.trim(), password)
+      router.replace(resolveDestination(loggedUser.role))
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "No se pudo iniciar sesión")
     } finally {
@@ -36,17 +51,31 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="max-w-md mx-auto py-8 space-y-5">
-      <Card className="p-6 bg-slate-900/90 border-slate-800 space-y-5 shadow-xl shadow-slate-950/60">
+    <div className="w-full space-y-5">
+      <div className="flex items-center justify-center gap-3">
+        <div className="p-2.5 rounded-2xl bg-gradient-to-br from-cyan-600 to-blue-700 text-white shadow-lg shadow-cyan-500/20">
+          <HeartPulse className="w-6 h-6" />
+        </div>
+        <div>
+          <h1 className="text-lg font-bold text-slate-100 tracking-tight">
+            MITFV2 <span className="text-cyan-400 font-mono text-sm">SIGNA</span>
+          </h1>
+          <p className="text-[11px] text-slate-400">
+            Telemetría Biomédica CT/MRI &amp; Gestión de Campo
+          </p>
+        </div>
+      </div>
+
+      <Card className="p-6 sm:p-7 bg-slate-900/90 border-slate-800 space-y-5 shadow-2xl shadow-slate-950/80">
         <div className="space-y-1.5 text-center">
           <div className="w-12 h-12 rounded-2xl bg-cyan-950/80 border border-cyan-700/60 flex items-center justify-center mx-auto">
             <ShieldCheck className="w-6 h-6 text-cyan-400" />
           </div>
           <h2 className="text-xl font-bold text-slate-100">
-            Acceso Individual MITF / SIGNA
+            Acceso Protegido MITF
           </h2>
           <p className="text-xs text-slate-400">
-            Autenticación con contraseña cifrada (bcrypt), sesiones revocables y control de permisos por rol en servidor.
+            Todas las vistas del sistema requieren autenticación individual o cuenta maestra cifrada (<span className="font-mono">bcrypt</span>) con permisos RBAC en servidor.
           </p>
         </div>
 
@@ -56,8 +85,8 @@ export default function LoginPage() {
               Sesión activa como <strong>{user.full_name}</strong> ({user.role_label})
             </p>
             <div className="flex items-center justify-center gap-2">
-              <Button size="sm" onClick={() => router.push("/assets")}>
-                Ir a Activos y Evidencias
+              <Button size="sm" onClick={() => router.replace(getDefaultRouteForRole(user.role))}>
+                Entrar al Panel
               </Button>
               <Button size="sm" variant="outline" onClick={() => void logout()}>
                 Cerrar sesión
@@ -75,7 +104,7 @@ export default function LoginPage() {
                 <Input
                   type="text"
                   autoComplete="username"
-                  placeholder="ej. jhonathan o manuel@signa.local"
+                  placeholder="ej. admin, manuel, jhonathan..."
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
                   className="pl-9 bg-slate-950/80"
@@ -121,9 +150,9 @@ export default function LoginPage() {
         )}
 
         <div className="pt-3 border-t border-slate-800 text-[11px] text-slate-500 space-y-1">
-          <p className="font-mono text-slate-400">Roles activos con permisos en servidor:</p>
+          <p className="font-mono text-slate-400">Control de acceso por rol (RBAC):</p>
           <p>
-            Dirección · Ingeniería de Campo · Continuidad · Nivel 2 (GE/Philips) · Desarrollo · Externo (acceso restringido).
+            Cuenta Maestra / Dirección · Campo · Continuidad · Nivel 2 (GE/Philips) · Desarrollo · Externo (acceso limitado a evidencias autorizadas).
           </p>
         </div>
       </Card>

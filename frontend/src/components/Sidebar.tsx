@@ -4,6 +4,8 @@ import React, { useState } from "react"
 import Link from "next/link"
 import { usePathname, useRouter } from "next/navigation"
 import { useApp } from "@/context/AppContext"
+import { useAuth } from "@/context/AuthContext"
+import { canAccessRoute } from "@/lib/routeAccess"
 import {
   HeartPulse,
   ChevronLeft,
@@ -39,6 +41,12 @@ export function Sidebar() {
     activeModality,
     setActiveModality,
   } = useApp()
+  const { user, permissions, hasPermission } = useAuth()
+  const canReadTelemetry = hasPermission("telemetry:read")
+  const canManageServers = hasPermission("assets:write") || hasPermission("users:manage")
+  const visibleCommonItems = COMMON_NAV_ITEMS.filter(
+    (item) => canAccessRoute(item.href, permissions, user?.role).allowed
+  )
 
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     "/diagnostics": true,
@@ -184,21 +192,23 @@ export function Sidebar() {
           </button>
         </div>
 
-        {/* SELECTOR DE EQUIPOS / MODALIDADES (Separación CT vs MRI vs Extensible) */}
-        {!sidebarCollapsed && (
+        {/* SELECTOR DE EQUIPOS / MODALIDADES (Solo roles internos con telemetry:read) */}
+        {!sidebarCollapsed && canReadTelemetry && (
           <div className="p-3 border-b border-slate-900 bg-slate-950/40">
             <div className="flex items-center justify-between mb-1.5 px-0.5">
               <span className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 font-mono">
                 Modalidad Activa
               </span>
-              <Link
-                href="/servers"
-                className="text-[10px] text-purple-400 hover:text-purple-300 flex items-center gap-1 font-mono"
-                title="Configurar más equipos"
-              >
-                <PlusCircle className="h-3 w-3" />
-                <span>Gestionar</span>
-              </Link>
+              {canManageServers && (
+                <Link
+                  href="/servers"
+                  className="text-[10px] text-purple-400 hover:text-purple-300 flex items-center gap-1 font-mono"
+                  title="Configurar más equipos"
+                >
+                  <PlusCircle className="h-3 w-3" />
+                  <span>Gestionar</span>
+                </Link>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-1.5 bg-slate-900/90 p-1 rounded-xl border border-slate-800/80">
@@ -230,7 +240,8 @@ export function Sidebar() {
           </div>
         )}
 
-        {/* Server Status Badge */}
+        {/* Server Status Badge (Solo roles internos con telemetry:read) */}
+        {canReadTelemetry && (
         <div className="p-3 border-b border-slate-900">
           <div
             onClick={handleBadgeClick}
@@ -297,10 +308,12 @@ export function Sidebar() {
             )}
           </div>
         </div>
+        )}
 
         {/* Navigation Links agrupados por Modalidad */}
         <nav className="flex-1 px-3 py-3 space-y-4 overflow-y-auto">
-          {/* Sección de la modalidad activa */}
+          {/* Sección de la modalidad activa (Solo roles internos con telemetry:read) */}
+          {canReadTelemetry && (
           <div className="space-y-1">
             {!sidebarCollapsed && (
               <span className="px-2 text-[10px] uppercase tracking-wider font-semibold text-slate-500 font-mono block mb-1">
@@ -441,15 +454,16 @@ export function Sidebar() {
               )
             })}
           </div>
+          )}
 
           {/* Sección Común / Sistema */}
-          <div className="pt-2 border-t border-slate-900/80 space-y-1">
+          <div className={`${canReadTelemetry ? "pt-2 border-t border-slate-900/80" : ""} space-y-1`}>
             {!sidebarCollapsed && (
               <span className="px-2 text-[10px] uppercase tracking-wider font-semibold text-slate-500 font-mono block mb-1">
-                Sistema & Base de Datos
+                {canReadTelemetry ? "Sistema & Base de Datos" : "Portal Externo Autorizado"}
               </span>
             )}
-            {COMMON_NAV_ITEMS.map((item) => {
+            {visibleCommonItems.map((item) => {
               const Icon = item.icon
               const isActive = pathname?.startsWith(item.href)
 

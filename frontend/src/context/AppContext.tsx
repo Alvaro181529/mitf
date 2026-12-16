@@ -1,9 +1,10 @@
 "use client"
 
-import React, { createContext, useContext, useState, useEffect } from "react"
+import React, { createContext, useContext, useState, useEffect, useCallback } from "react"
 import { useRouter } from "next/navigation"
 import { ATRECInitialData, ServerConfig, EquipmentModality } from "@/types"
 import { fetchActiveServerConfig, fetchServerConfigs, testSSH } from "@/lib/api"
+import { useAuth } from "@/context/AuthContext"
 
 export type ServerConnectionStatus = "connected" | "disconnected" | "saved_db"
 
@@ -32,6 +33,8 @@ const AppContext = createContext<AppContextType | undefined>(undefined)
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter()
+  const { isAuthenticated, hasPermission } = useAuth()
+  const canReadTelemetry = isAuthenticated && hasPermission("telemetry:read")
   const [selectedServerId, setSelectedServerId] = useState<number | undefined>(undefined)
   const [serverList, setServerList] = useState<ServerConfig[]>([])
   const [activeServer, setActiveServer] = useState<ServerConfig | null>(null)
@@ -42,7 +45,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [activeModality, setActiveModalityState] = useState<EquipmentModality>("CT")
 
-  const loadServerInfo = async () => {
+  const loadServerInfo = useCallback(async () => {
+    if (!canReadTelemetry) return
     try {
       const [activeRes, listRes] = await Promise.all([
         fetchActiveServerConfig().catch(() => null),
@@ -63,7 +67,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignorar fallback temporal
     }
-  }
+  }, [canReadTelemetry])
 
   const checkServerConnection = async (serverId?: number): Promise<ServerConnectionStatus> => {
     setIsCheckingConnection(true)
@@ -105,8 +109,23 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    loadServerInfo()
-  }, [])
+    let active = true
+    const run = async () => {
+      if (!canReadTelemetry) {
+        if (active) {
+          setServerList([])
+          setActiveServer(null)
+          setSelectedServerId(undefined)
+        }
+        return
+      }
+      await loadServerInfo()
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [canReadTelemetry, loadServerInfo])
 
   const autoFillAndNavigateToATREC = (data: ATRECInitialData) => {
     setPendingATRECData(data)

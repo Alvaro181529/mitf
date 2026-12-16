@@ -56,6 +56,10 @@ var (
 	// ============================================================================
 	// VARIABLES DE SEGURIDAD, SESIONES Y ALMACENAMIENTO PRIVADO (US-18..US-20)
 	// ============================================================================
+	AuthMasterUser        string = "admin"
+	AuthMasterPassword    string = "MitfMaster2026!"
+	AuthDefaultPassword   string = "Signa2026!"
+	AuthExternalPassword  string = "Externo2026!"
 	AuthSessionTTLHours   int    = 24
 	AttachmentsStorageDir string = "./storage/attachments"
 	AttachmentsMaxBytes   int64  = 50 * 1024 * 1024 // 50 MB por defecto
@@ -132,6 +136,20 @@ func LoadConfig() {
 	}
 
 	// Seguridad, sesiones y almacenamiento privado de evidencias (US-18..US-20)
+	masterPwdSource := "default"
+	if val := os.Getenv("AUTH_MASTER_USER"); val != "" {
+		AuthMasterUser = val
+	}
+	if val := os.Getenv("AUTH_MASTER_PASSWORD"); val != "" {
+		AuthMasterPassword = val
+		masterPwdSource = "env"
+	}
+	if val := os.Getenv("AUTH_DEFAULT_PASSWORD"); val != "" {
+		AuthDefaultPassword = val
+	}
+	if val := os.Getenv("AUTH_EXTERNAL_PASSWORD"); val != "" {
+		AuthExternalPassword = val
+	}
 	if val := os.Getenv("AUTH_SESSION_TTL_HOURS"); val != "" {
 		if h, err := strconv.Atoi(val); err == nil && h > 0 {
 			AuthSessionTTLHours = h
@@ -148,7 +166,8 @@ func LoadConfig() {
 
 	log.Printf("[CONFIG] Servidor SSH configurado: %s@%s:%d (Modo: %s) | Ruta remota de logs: %s", SSHUser, SSHHost, SSHPort, SSHMode, RemoteLogPath)
 	log.Printf("[CONFIG] Base de datos PostgreSQL: %s@%s:%d/%s (sslmode=%s)", DBUser, DBHost, DBPort, DBName, DBSSLMode)
-	log.Printf("[CONFIG] Evidencias privadas: dir=%s | max_bytes=%d | session_ttl=%dh", AttachmentsStorageDir, AttachmentsMaxBytes, AuthSessionTTLHours)
+	log.Printf("[CONFIG] Autenticación RBAC: cuenta maestra=%s (origen clave=%s) | session_ttl=%dh", AuthMasterUser, masterPwdSource, AuthSessionTTLHours)
+	log.Printf("[CONFIG] Evidencias privadas: dir=%s | max_bytes=%d", AttachmentsStorageDir, AttachmentsMaxBytes)
 }
 
 // GetDSN genera la cadena de conexión para PostgreSQL.
