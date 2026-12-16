@@ -13,6 +13,7 @@ import (
 type UserRole string
 
 const (
+	RoleSuperAdmin  UserRole = "superadmin"  // Cuenta Maestra / Super Administrador (acceso total sin restricciones)
 	RoleDireccion   UserRole = "direccion"   // Manuel / Dirección
 	RoleCampo       UserRole = "campo"       // Jhonathan / Campo
 	RoleContinuidad UserRole = "continuidad" // Walter / Continuidad
@@ -26,6 +27,7 @@ type Permission string
 const (
 	PermUsersRead                 Permission = "users:read"
 	PermUsersManage               Permission = "users:manage"
+	PermTelemetryRead             Permission = "telemetry:read"
 	PermAssetsRead                Permission = "assets:read"
 	PermAssetsWrite               Permission = "assets:write"
 	PermWorkOrdersReadAll         Permission = "work_orders:read_all"
@@ -58,9 +60,34 @@ type RoleDescriptor struct {
 }
 
 var rolePermissionSets = map[UserRole]map[Permission]bool{
+	RoleSuperAdmin: {
+		PermUsersRead:                 true,
+		PermUsersManage:               true,
+		PermTelemetryRead:             true,
+		PermAssetsRead:                true,
+		PermAssetsWrite:               true,
+		PermWorkOrdersReadAll:         true,
+		PermWorkOrdersReadAssigned:    true,
+		PermWorkOrdersCreate:          true,
+		PermWorkOrdersIntervene:       true,
+		PermWorkOrdersAssign:          true,
+		PermWorkOrdersEscalate:        true,
+		PermDecisionsPropose:          true,
+		PermDecisionsApproveTechnical: true,
+		PermDecisionsApproveFinancial: true,
+		PermDecisionsDelegate:         true,
+		PermAttachmentsUpload:         true,
+		PermAttachmentsReadAll:        true,
+		PermAttachmentsShareExternal:  true,
+		PermGuidesRead:                true,
+		PermGuidesDraft:               true,
+		PermGuidesValidate:            true,
+		PermAuditRead:                 true,
+	},
 	RoleDireccion: {
 		PermUsersRead:                 true,
 		PermUsersManage:               true,
+		PermTelemetryRead:             true,
 		PermAssetsRead:                true,
 		PermAssetsWrite:               true,
 		PermWorkOrdersReadAll:         true,
@@ -83,6 +110,7 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 	},
 	RoleCampo: {
 		PermUsersRead:                 true,
+		PermTelemetryRead:             true,
 		PermAssetsRead:                true,
 		PermAssetsWrite:               true,
 		PermWorkOrdersReadAll:         true,
@@ -101,6 +129,7 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 	},
 	RoleContinuidad: {
 		PermUsersRead:                 true,
+		PermTelemetryRead:             true,
 		PermAssetsRead:                true,
 		PermAssetsWrite:               true,
 		PermWorkOrdersReadAll:         true,
@@ -121,6 +150,7 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 	},
 	RoleNivel2: {
 		PermUsersRead:              true,
+		PermTelemetryRead:          true,
 		PermAssetsRead:             true,
 		PermWorkOrdersReadAll:      true,
 		PermWorkOrdersReadAssigned: true,
@@ -134,6 +164,7 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 	RoleDesarrollo: {
 		PermUsersRead:              true,
 		PermUsersManage:            true,
+		PermTelemetryRead:          true,
 		PermAssetsRead:             true,
 		PermAssetsWrite:            true,
 		PermWorkOrdersReadAll:      true,
@@ -191,6 +222,8 @@ func PermissionsForRole(role UserRole) []Permission {
 // RoleDisplayName retorna el nombre legible en español del rol.
 func RoleDisplayName(role UserRole) string {
 	switch role {
+	case RoleSuperAdmin:
+		return "Super Administrador"
 	case RoleDireccion:
 		return "Dirección"
 	case RoleCampo:
@@ -211,6 +244,14 @@ func RoleDisplayName(role UserRole) string {
 // GetRBACMatrix retorna la matriz completa de los 6 roles para auditoría e interfaz.
 func GetRBACMatrix() []RoleDescriptor {
 	return []RoleDescriptor{
+		{
+			Role:           RoleSuperAdmin,
+			DisplayName:    "Super Administrador",
+			ReferenceOwner: "Cuenta Maestra MITF",
+			Summary:        "Acceso total sin restricciones a todas las vistas, telemetría CT/MRI, servidores SSH, usuarios, activos, evidencias y auditoría.",
+			Restrictions:   []string{"Sin restricciones operativas; todas las acciones quedan auditadas en UTC"},
+			Permissions:    PermissionsForRole(RoleSuperAdmin),
+		},
 		{
 			Role:           RoleDireccion,
 			DisplayName:    "Dirección",

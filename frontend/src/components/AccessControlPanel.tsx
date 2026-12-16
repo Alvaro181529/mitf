@@ -37,6 +37,7 @@ import {
 type TabId = "rbac" | "users" | "audit"
 
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
+  { value: "superadmin", label: "Super Administrador (Acceso Total)" },
   { value: "direccion", label: "Dirección (Manuel)" },
   { value: "campo", label: "Ingeniería de Campo (Jhonathan)" },
   { value: "continuidad", label: "Continuidad Técnica (Walter)" },
@@ -47,6 +48,8 @@ const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
 
 function roleBadgeClass(role: string): string {
   switch (role) {
+    case "superadmin":
+      return "bg-indigo-950/80 text-indigo-300 border-indigo-600/70"
     case "direccion":
       return "bg-amber-950/80 text-amber-300 border-amber-700/60"
     case "campo":
@@ -325,7 +328,7 @@ export function AccessControlPanel() {
           }`}
         >
           <KeyRound className="w-4 h-4" />
-          Matriz RBAC (6 Roles)
+          Matriz RBAC ({roles.length || 7} Roles)
         </button>
 
         <button

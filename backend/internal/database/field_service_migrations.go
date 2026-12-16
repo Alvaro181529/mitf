@@ -11,13 +11,15 @@ const FieldServiceMigrationSQL = `
 		username VARCHAR(100) NOT NULL UNIQUE,
 		email VARCHAR(255) NOT NULL UNIQUE,
 		full_name VARCHAR(200) NOT NULL,
-		role VARCHAR(50) NOT NULL CHECK (role IN ('direccion', 'campo', 'continuidad', 'nivel2', 'desarrollo', 'externo')),
+		role VARCHAR(50) NOT NULL CHECK (role IN ('superadmin', 'direccion', 'campo', 'continuidad', 'nivel2', 'desarrollo', 'externo')),
 		organization VARCHAR(150) NOT NULL DEFAULT 'SIGNA',
 		password_hash VARCHAR(255) NOT NULL,
 		is_active BOOLEAN NOT NULL DEFAULT true,
 		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
 	);
+	ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+	ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('superadmin', 'direccion', 'campo', 'continuidad', 'nivel2', 'desarrollo', 'externo'));
 	CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 	CREATE INDEX IF NOT EXISTS idx_users_active ON users(is_active);
 

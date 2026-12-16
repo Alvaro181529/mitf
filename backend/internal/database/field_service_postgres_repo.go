@@ -53,7 +53,8 @@ func (r *PostgresFieldServiceRepository) SeedDefaultData() error {
 				_, _ = r.db.Exec(`
 					INSERT INTO users (username, email, full_name, role, organization, password_hash, is_active, created_at, updated_at)
 					VALUES ($1, $2, $3, $4, $5, $6, true, $7, $7)
-					ON CONFLICT (username) DO NOTHING
+					ON CONFLICT (username) DO UPDATE SET role = EXCLUDED.role, updated_at = EXCLUDED.updated_at
+					WHERE users.role <> 'superadmin'
 				`, strings.ToLower(master.Username), strings.ToLower(master.Email), master.FullName, string(master.Role), master.Organization, hash, time.Now().UTC())
 			}
 		}

@@ -42,6 +42,11 @@ export function canAccessRoute(
     return { allowed: true }
   }
 
+  // Super Administrador ve absolutamente todas las vistas sin restricciones
+  if (role === "superadmin") {
+    return { allowed: true }
+  }
+
   const has = (perm: string) => permissions.includes(perm)
 
   // Perfil de sesión, matriz RBAC y auditoría (las pestañas internas se filtran por permiso)
@@ -51,7 +56,7 @@ export function canAccessRoute(
 
   // Catálogo de activos y bóveda de evidencias (externo accede únicamente a evidencias compartidas)
   if (pathname === "/assets" || pathname.startsWith("/assets/")) {
-    if (has("assets:read") || has("attachments:read")) {
+    if (has("assets:read") || has("attachments:read_all") || has("attachments:upload")) {
       return { allowed: true }
     }
     return {

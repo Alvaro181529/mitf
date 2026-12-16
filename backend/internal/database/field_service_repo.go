@@ -166,8 +166,8 @@ func DefaultSeedUsers() []SeedUserSpec {
 		{
 			Username:     masterUser,
 			Email:        masterUser + "@signa.local",
-			FullName:     "Administrador Maestro MITF",
-			Role:         models.RoleDireccion,
+			FullName:     "Super Administrador Maestro MITF",
+			Role:         models.RoleSuperAdmin,
 			Organization: "SIGNA Master",
 			Password:     masterPass,
 		},
