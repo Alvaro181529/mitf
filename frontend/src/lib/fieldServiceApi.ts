@@ -373,3 +373,282 @@ export async function updateAttachmentSharing(
   })
   return parseJsonOrThrow(res)
 }
+
+// ---------- US-21 / US-22: Gestión Unificada de OT y Avances Rápidos ----------
+
+export type WorkOrderPriority = "P1" | "P2" | "P3" | "P4"
+export type WorkOrderOrigin = "manual" | "telemetry_ct" | "telemetry_mri"
+export type InterventionType = "prueba" | "observacion" | "accion" | "consulta" | "conclusion" | "verificacion"
+
+export interface WorkOrderRecord {
+  id: number
+  code: string
+  asset_id?: number
+  asset_code?: string
+  site: string
+  client_name?: string
+  modality?: string
+  manufacturer?: string
+  model?: string
+  serial_number?: string
+  origin: WorkOrderOrigin | string
+  source_incident_id?: string
+  source_file?: string
+  source_sha256?: string
+  source_log_ref?: string
+  title: string
+  description: string
+  fault_code?: string
+  priority: WorkOrderPriority | string
+  operational_status: string
+  status: string
+  primary_assignee_id?: number | null
+  primary_assignee_name?: string
+  backup_assignee_id?: number | null
+  backup_assignee_name?: string
+  external_assignee_id?: number | null
+  external_assignee_name?: string
+  next_action?: string
+  due_at?: string | null
+  version: number
+  idempotency_key?: string
+  created_by?: number | null
+  created_by_name?: string
+  interventions_count: number
+  attachments_count: number
+  is_overdue: boolean
+  created_at: string
+  updated_at: string
+  closed_at?: string | null
+}
+
+export interface InterventionRecord {
+  id: number
+  work_order_id: number
+  work_order_code?: string
+  author_id: number
+  author_name?: string
+  author_role?: string
+  type: InterventionType | string
+  description: string
+  result?: string
+  next_action?: string
+  next_due_at?: string | null
+  evidence_justification?: string
+  created_at: string
+}
+
+export interface WorkOrderSummaryRecord {
+  my_tickets: number
+  critical_p1: number
+  overdue: number
+  pending_consultations: number
+  total_open: number
+  total_all: number
+  by_origin: Record<string, number>
+  by_status: Record<string, number>
+  by_priority: Record<string, number>
+}
+
+export interface CreateTicketPayload {
+  operation_uuid: string
+  asset_id?: number
+  site?: string
+  client_name?: string
+  modality?: string
+  manufacturer?: string
+  model?: string
+  serial_number?: string
+  origin?: WorkOrderOrigin
+  source_incident_id?: string
+  source_file?: string
+  source_sha256?: string
+  source_log_ref?: string
+  title: string
+  description?: string
+  fault_code?: string
+  priority: WorkOrderPriority
+  operational_status?: string
+  primary_assignee_id?: number | null
+  backup_assignee_id?: number | null
+  external_assignee_id?: number | null
+  next_action?: string
+  due_at?: string
+}
+
+export function generateOperationUUID(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID()
+  }
+  const rnd = () => Math.floor((1 + Math.random()) * 0x10000).toString(16).slice(1)
+  return `op-${rnd()}${rnd()}-${rnd()}-${rnd()}-${rnd()}-${rnd()}${rnd()}${rnd()}`
+}
+
+export function buildOpenTicketHref(params: {
+  origin: "telemetry_ct" | "telemetry_mri"
+  modality: "CT" | "MRI"
+  title: string
+  description?: string
+  fault_code?: string
+  priority?: WorkOrderPriority
+  source_incident_id?: string
+  source_file?: string
+  source_sha256?: string
+  source_log_ref?: string
+  manufacturer?: string
+  model?: string
+  site?: string
+}): string {
+  const sp = new URLSearchParams()
+  sp.set("origin", params.origin)
+  sp.set("modality", params.modality)
+  sp.set("title", params.title)
+  if (params.description) sp.set("description", params.description)
+  if (params.fault_code) sp.set("fault_code", params.fault_code)
+  if (params.priority) sp.set("priority", params.priority)
+  if (params.source_incident_id) sp.set("source_incident_id", params.source_incident_id)
+  if (params.source_file) sp.set("source_file", params.source_file)
+  if (params.source_sha256) sp.set("source_sha256", params.source_sha256)
+  if (params.source_log_ref) sp.set("source_log_ref", params.source_log_ref)
+  if (params.manufacturer) sp.set("manufacturer", params.manufacturer)
+  if (params.model) sp.set("model", params.model)
+  if (params.site) sp.set("site", params.site)
+  return `/field/new?${sp.toString()}`
+}
+
+export async function fetchTickets(
+  token: string,
+  params?: {
+    origin?: string
+    priority?: string
+    status?: string
+    modality?: string
+    asset_id?: number
+    mine?: boolean
+    critical?: boolean
+    overdue?: boolean
+    pending_consultation?: boolean
+    search?: string
+  }
+): Promise<{ total: number; data: WorkOrderRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/tickets`)
+  if (params?.origin) url.searchParams.set("origin", params.origin)
+  if (params?.priority) url.searchParams.set("priority", params.priority)
+  if (params?.status) url.searchParams.set("status", params.status)
+  if (params?.modality) url.searchParams.set("modality", params.modality)
+  if (params?.asset_id) url.searchParams.set("asset_id", String(params.asset_id))
+  if (params?.mine) url.searchParams.set("mine", "true")
+  if (params?.critical) url.searchParams.set("critical", "true")
+  if (params?.overdue) url.searchParams.set("overdue", "true")
+  if (params?.pending_consultation) url.searchParams.set("pending_consultation", "true")
+  if (params?.search) url.searchParams.set("search", params.search)
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchTicketsSummary(
+  token: string
+): Promise<{ data: WorkOrderSummaryRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/summary`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchTicketDetail(
+  token: string,
+  id: number
+): Promise<{
+  data: WorkOrderRecord
+  interventions: InterventionRecord[]
+  attachments: AttachmentRecord[]
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createTicket(
+  token: string,
+  payload: CreateTicketPayload
+): Promise<{
+  message: string
+  idempotent_replay: boolean
+  data: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets`, {
+    method: "POST",
+    headers: {
+      ...authHeaders(token),
+      "Content-Type": "application/json",
+      "X-Idempotency-Key": payload.operation_uuid,
+    },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateTicket(
+  token: string,
+  id: number,
+  payload: {
+    version: number
+    title?: string
+    description?: string
+    priority?: WorkOrderPriority
+    operational_status?: string
+    status?: string
+    primary_assignee_id?: number | null
+    backup_assignee_id?: number | null
+    next_action?: string
+    due_at?: string
+  }
+): Promise<{ data: WorkOrderRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createIntervention(
+  token: string,
+  ticketId: number,
+  payload: {
+    type: InterventionType
+    description: string
+    result?: string
+    next_action?: string
+    next_due_at?: string
+    evidence_justification?: string
+    new_status?: string
+  }
+): Promise<{
+  data: InterventionRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/interventions`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchRecentInterventions(
+  token: string,
+  limit = 30
+): Promise<{ total: number; data: InterventionRecord[] }> {
+  const res = await fetch(`${BASE_URL}/api/v1/interventions/recent?limit=${limit}`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}

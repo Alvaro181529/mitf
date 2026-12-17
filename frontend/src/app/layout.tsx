@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { AppProvider } from "@/context/AppContext";
@@ -16,8 +16,25 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MITFV2 - GE CT99 Telemetry & ATREC",
-  description: "Monitoreo Biomédico GE CT99 y Bitácora de Mantenimiento ATREC",
+  title: "MITFV2 - Telemetría Biomédica & Field Service SIGNA",
+  description: "PWA de Gestión de Campo, Órdenes de Trabajo, Evidencias y Telemetría CT/MRI SIGNA",
+  manifest: "/manifest.json",
+  icons: {
+    icon: "/icon-mitf.svg",
+    apple: "/icon-mitf.svg",
+  },
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "MITF Campo",
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0891b2",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

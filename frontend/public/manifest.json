@@ -1,0 +1,41 @@
+{
+  "name": "MITF Field Service SIGNA",
+  "short_name": "MITF Campo",
+  "description": "Gestión móvil de órdenes de trabajo, evidencias, avances rápidos y telemetría biomédica CT/MRI SIGNA",
+  "lang": "es",
+  "start_url": "/field",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090d16",
+  "theme_color": "#0891b2",
+  "categories": ["medical", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icon-mitf.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Nueva Falla / OT",
+      "short_name": "Nueva OT",
+      "description": "Registrar una nueva orden de trabajo desde campo",
+      "url": "/field/new"
+    },
+    {
+      "name": "Avance Rápido (<2 min)",
+      "short_name": "Avances",
+      "description": "Publicar prueba, observación o próxima acción en una OT",
+      "url": "/field/advances"
+    },
+    {
+      "name": "Inicio de Campo",
+      "short_name": "Inicio",
+      "description": "Mis OT, críticas, vencidas y consultas pendientes",
+      "url": "/field"
+    }
+  ]
+}

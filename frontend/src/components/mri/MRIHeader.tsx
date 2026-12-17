@@ -17,9 +17,11 @@ import {
   BedDouble,
   FileText,
   Cpu,
-  Bug
+  Bug,
+  PlusCircle
 } from "lucide-react"
 import { useApp } from "@/context/AppContext"
+import { buildOpenTicketHref } from "@/lib/fieldServiceApi"
 
 interface MRIHeaderProps {
   title: string
@@ -103,7 +105,27 @@ export function MRIHeader({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href={buildOpenTicketHref({
+                origin: "telemetry_mri",
+                modality: "MRI",
+                title: isFanStopped
+                  ? "Alerta Crítica PCFT: Ventilador detenido (fan=0) en MRI 1.5T"
+                  : `Incidencia técnica reportada desde ${title}`,
+                description: `Equipo: ${currentConfig?.name || "Resonador Principal"} | Host: ${currentConfig?.ssh_host || "192.168.122.79"} | Ruta logs: ${currentConfig?.remote_log_path || "/home/server/resonador"}`,
+                fault_code: isFanStopped ? "PCFT-FAN-0" : undefined,
+                priority: isFanStopped ? "P1" : "P2",
+                source_file: isFanStopped ? "pcft.log" : "gesys_lx-mr.log",
+                manufacturer: "GE Healthcare",
+                model: "Signa LX/Mx 1.5T",
+              })}
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white transition-all shadow-sm"
+              title="Abrir Orden de Trabajo unificada prellenada con la telemetría MRI"
+            >
+              <PlusCircle className="h-3.5 w-3.5" />
+              <span>Abrir OT MRI</span>
+            </Link>
             {onRefresh && (
               <button
                 type="button"
@@ -135,14 +157,32 @@ export function MRIHeader({
                 </p>
               </div>
             </div>
-            {pathname !== "/mri/thermal" && (
+            <div className="flex items-center gap-2 shrink-0">
               <Link
-                href="/mri/thermal"
-                className="px-2.5 py-1 rounded-lg bg-rose-900 text-rose-100 hover:bg-rose-800 text-[11px] font-semibold border border-rose-700 shrink-0"
+                href={buildOpenTicketHref({
+                  origin: "telemetry_mri",
+                  modality: "MRI",
+                  title: "Alerta Crítica Térmica MRI: Ventilador PCFT detenido (fan=0)",
+                  description: "El proceso pcft reporta ventilador detenido con riesgo de sobrecalentamiento en gabinetes de gradientes.",
+                  fault_code: "PCFT-FAN-0",
+                  priority: "P1",
+                  source_file: "pcft.log",
+                  manufacturer: "GE Healthcare",
+                  model: "Signa LX/Mx 1.5T",
+                })}
+                className="px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold shrink-0"
               >
-                Ver Térmica
+                Abrir OT P1
               </Link>
-            )}
+              {pathname !== "/mri/thermal" && (
+                <Link
+                  href="/mri/thermal"
+                  className="px-2.5 py-1.5 rounded-lg bg-rose-900 text-rose-100 hover:bg-rose-800 text-[11px] font-semibold border border-rose-700 shrink-0"
+                >
+                  Ver Térmica
+                </Link>
+              )}
+            </div>
           </div>
         )}
       </div>

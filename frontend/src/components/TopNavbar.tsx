@@ -199,6 +199,36 @@ export function TopNavbar() {
         desc: "Trazas de jedi_can_at_error.log y das_errors.log",
       }
     }
+    if (pathname === "/field/new") {
+      return {
+        title: "Nueva Orden de Trabajo (OT)",
+        desc: "Alta rápida móvil con UUID idempotente, prioridad P1–P4, titular/respaldo y evidencia fotográfica",
+      }
+    }
+    if (pathname === "/field/advances") {
+      return {
+        title: "Avances Rápidos de Campo (<2 min)",
+        desc: "Publicación ágil de pruebas, observaciones, consultas y próxima acción con adjuntos privados",
+      }
+    }
+    if (pathname === "/field/guides") {
+      return {
+        title: "Biblioteca de Guías Técnicas",
+        desc: "Consulta rápida por fabricante, modelo, código Ermes y síntoma clínico-técnico",
+      }
+    }
+    if (pathname?.startsWith("/field/tickets/")) {
+      return {
+        title: "Detalle de Orden de Trabajo",
+        desc: "Línea de tiempo, responsables, evidencias verificadas SHA-256 y avances en campo",
+      }
+    }
+    if (pathname?.startsWith("/field")) {
+      return {
+        title: "Inicio de Campo · Gestión Unificada de OT",
+        desc: "Mis OT, críticas P1, vencidas, consultas pendientes y tickets manuales + automáticos CT/MRI",
+      }
+    }
     if (pathname?.startsWith("/login")) {
       return {
         title: "Acceso Individual MITF Field Service",

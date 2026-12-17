@@ -23,7 +23,22 @@ var (
 	ErrInvalidInput     = errors.New("datos de entrada inválidos")
 	ErrSessionInvalid   = errors.New("sesión inválida o revocada")
 	ErrUnauthorizedRole = errors.New("rol no autorizado")
+	ErrVersionConflict  = errors.New("conflicto de versión optimista")
 )
+
+type WorkOrderFilter struct {
+	Origin              string
+	Priority            string
+	Status              string
+	Modality            string
+	AssetID             *int64
+	MineUserID          *int64
+	OnlyCritical        bool
+	OnlyOverdue         bool
+	OnlyPendingConsult  bool
+	RestrictExternalUID *int64
+	Search              string
+}
 
 type AssetFilter struct {
 	Modality       string
@@ -70,10 +85,18 @@ type FieldServiceRepository interface {
 	CreateAsset(asset *models.Asset) (*models.Asset, error)
 	UpdateAsset(id int64, patch *models.Asset) (*models.Asset, error)
 
-	// Órdenes de trabajo (soporte para validación de acceso externo en US-19/US-20)
+	// Órdenes de trabajo e intervenciones (US-19, US-20, US-21, US-22)
 	CreateWorkOrder(wo *models.WorkOrder) (*models.WorkOrder, error)
 	GetWorkOrderByID(id int64) (*models.WorkOrder, error)
+	GetWorkOrderByIdempotencyKey(key string) (*models.WorkOrder, error)
+	ListWorkOrders(filter WorkOrderFilter) ([]models.WorkOrder, error)
+	UpdateWorkOrder(id int64, expectedVersion int, patch *models.WorkOrder) (*models.WorkOrder, error)
 	IsExternalUserAssignedToWorkOrder(workOrderID int64, userID int64) (bool, error)
+
+	// Intervenciones / avances rápidos (US-21, US-22)
+	CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error)
+	ListInterventionsByWorkOrder(workOrderID int64) ([]models.Intervention, error)
+	ListRecentInterventions(restrictExternalUID *int64, limit int) ([]models.Intervention, error)
 
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
@@ -263,31 +286,35 @@ func DefaultSeedAssets() []models.Asset {
 // ============================================================================
 
 type MemoryFieldServiceRepository struct {
-	mu           sync.RWMutex
-	nextUserID   int64
-	nextAssetID  int64
-	nextWOID     int64
-	nextAuditID  int64
-	users        map[int64]*models.User
-	sessions     map[string]*models.UserSession // key: tokenHash
-	assets       map[int64]*models.Asset
-	workOrders   map[int64]*models.WorkOrder
-	attachments  map[string]*models.Attachment
-	auditEvents  []models.AuditEvent
+	mu            sync.RWMutex
+	nextUserID    int64
+	nextAssetID   int64
+	nextWOID      int64
+	nextIntID     int64
+	nextAuditID   int64
+	users         map[int64]*models.User
+	sessions      map[string]*models.UserSession // key: tokenHash
+	assets        map[int64]*models.Asset
+	workOrders    map[int64]*models.WorkOrder
+	interventions map[int64][]*models.Intervention // key: workOrderID
+	attachments   map[string]*models.Attachment
+	auditEvents   []models.AuditEvent
 }
 
 func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 	r := &MemoryFieldServiceRepository{
-		nextUserID:  1,
-		nextAssetID: 1,
-		nextWOID:    1,
-		nextAuditID: 1,
-		users:       make(map[int64]*models.User),
-		sessions:    make(map[string]*models.UserSession),
-		assets:      make(map[int64]*models.Asset),
-		workOrders:  make(map[int64]*models.WorkOrder),
-		attachments: make(map[string]*models.Attachment),
-		auditEvents: []models.AuditEvent{},
+		nextUserID:    1,
+		nextAssetID:   1,
+		nextWOID:      1,
+		nextIntID:     1,
+		nextAuditID:   1,
+		users:         make(map[int64]*models.User),
+		sessions:      make(map[string]*models.UserSession),
+		assets:        make(map[int64]*models.Asset),
+		workOrders:    make(map[int64]*models.WorkOrder),
+		interventions: make(map[int64][]*models.Intervention),
+		attachments:   make(map[string]*models.Attachment),
+		auditEvents:   []models.AuditEvent{},
 	}
 	_ = r.SeedDefaultData()
 	return r
@@ -619,9 +646,74 @@ func (r *MemoryFieldServiceRepository) UpdateAsset(id int64, patch *models.Asset
 	return &cp, nil
 }
 
+func (r *MemoryFieldServiceRepository) enrichWorkOrderLocked(wo *models.WorkOrder) models.WorkOrder {
+	cp := *wo
+	if cp.AssetID > 0 {
+		if a, ok := r.assets[cp.AssetID]; ok {
+			cp.AssetCode = a.AssetCode
+			if cp.Site == "" {
+				cp.Site = a.Site
+			}
+			if cp.ClientName == "" {
+				cp.ClientName = a.ClientName
+			}
+			if cp.Modality == "" {
+				cp.Modality = a.Modality
+			}
+			if cp.Manufacturer == "" {
+				cp.Manufacturer = a.Manufacturer
+			}
+			if cp.Model == "" {
+				cp.Model = a.Model
+			}
+			if cp.SerialNumber == "" {
+				cp.SerialNumber = a.SerialNumber
+			}
+		}
+	}
+	if cp.PrimaryAssigneeID != nil {
+		if u, ok := r.users[*cp.PrimaryAssigneeID]; ok {
+			cp.PrimaryAssigneeName = u.FullName
+		}
+	}
+	if cp.BackupAssigneeID != nil {
+		if u, ok := r.users[*cp.BackupAssigneeID]; ok {
+			cp.BackupAssigneeName = u.FullName
+		}
+	}
+	if cp.ExternalAssigneeID != nil {
+		if u, ok := r.users[*cp.ExternalAssigneeID]; ok {
+			cp.ExternalAssigneeName = u.FullName
+		}
+	}
+	if cp.CreatedBy != nil {
+		if u, ok := r.users[*cp.CreatedBy]; ok {
+			cp.CreatedByName = u.FullName
+		}
+	}
+	cp.InterventionsCount = len(r.interventions[cp.ID])
+	attCount := 0
+	for _, a := range r.attachments {
+		if a.WorkOrderID != nil && *a.WorkOrderID == cp.ID {
+			attCount++
+		}
+	}
+	cp.AttachmentsCount = attCount
+	cp.IsOverdue = cp.Status != "cerrada" && cp.DueAt != nil && cp.DueAt.Before(time.Now().UTC())
+	return cp
+}
+
 func (r *MemoryFieldServiceRepository) CreateWorkOrder(wo *models.WorkOrder) (*models.WorkOrder, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if wo.IdempotencyKey != "" {
+		for _, existing := range r.workOrders {
+			if existing.IdempotencyKey == wo.IdempotencyKey {
+				ret := r.enrichWorkOrderLocked(existing)
+				return &ret, ErrDuplicate
+			}
+		}
+	}
 	now := time.Now().UTC()
 	cp := *wo
 	cp.ID = r.nextWOID
@@ -631,11 +723,27 @@ func (r *MemoryFieldServiceRepository) CreateWorkOrder(wo *models.WorkOrder) (*m
 	if cp.Version <= 0 {
 		cp.Version = 1
 	}
+	if cp.Origin == "" {
+		cp.Origin = "manual"
+	}
+	if cp.Priority == "" {
+		cp.Priority = "P3"
+	}
+	if cp.OperationalStatus == "" {
+		cp.OperationalStatus = "DEGRADED"
+	}
+	if cp.Status == "" {
+		if cp.PrimaryAssigneeID != nil {
+			cp.Status = "asignada"
+		} else {
+			cp.Status = "recibida"
+		}
+	}
 	cp.CreatedAt = now
 	cp.UpdatedAt = now
 	r.workOrders[cp.ID] = &cp
 	r.nextWOID++
-	ret := cp
+	ret := r.enrichWorkOrderLocked(&cp)
 	return &ret, nil
 }
 
@@ -646,7 +754,171 @@ func (r *MemoryFieldServiceRepository) GetWorkOrderByID(id int64) (*models.WorkO
 	if !ok {
 		return nil, ErrNotFound
 	}
-	cp := *wo
+	cp := r.enrichWorkOrderLocked(wo)
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetWorkOrderByIdempotencyKey(key string) (*models.WorkOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return nil, ErrNotFound
+	}
+	for _, wo := range r.workOrders {
+		if wo.IdempotencyKey == k {
+			cp := r.enrichWorkOrderLocked(wo)
+			return &cp, nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryFieldServiceRepository) ListWorkOrders(filter WorkOrderFilter) ([]models.WorkOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	now := time.Now().UTC()
+	origin := strings.ToLower(strings.TrimSpace(filter.Origin))
+	priority := strings.ToUpper(strings.TrimSpace(filter.Priority))
+	status := strings.ToLower(strings.TrimSpace(filter.Status))
+	mod := strings.ToUpper(strings.TrimSpace(filter.Modality))
+	q := strings.ToLower(strings.TrimSpace(filter.Search))
+
+	out := make([]models.WorkOrder, 0, len(r.workOrders))
+	for _, wo := range r.workOrders {
+		if filter.RestrictExternalUID != nil {
+			uid := *filter.RestrictExternalUID
+			assigned := (wo.ExternalAssigneeID != nil && *wo.ExternalAssigneeID == uid) ||
+				(wo.PrimaryAssigneeID != nil && *wo.PrimaryAssigneeID == uid)
+			if !assigned {
+				continue
+			}
+		}
+		cp := r.enrichWorkOrderLocked(wo)
+		if origin != "" {
+			if origin == "telemetry" {
+				if !strings.HasPrefix(strings.ToLower(cp.Origin), "telemetry") {
+					continue
+				}
+			} else if strings.ToLower(cp.Origin) != origin {
+				continue
+			}
+		}
+		if priority != "" && strings.ToUpper(cp.Priority) != priority {
+			continue
+		}
+		if status != "" && strings.ToLower(cp.Status) != status {
+			continue
+		}
+		if mod != "" && strings.ToUpper(cp.Modality) != mod {
+			continue
+		}
+		if filter.AssetID != nil && cp.AssetID != *filter.AssetID {
+			continue
+		}
+		if filter.MineUserID != nil {
+			uid := *filter.MineUserID
+			isMine := (cp.PrimaryAssigneeID != nil && *cp.PrimaryAssigneeID == uid) ||
+				(cp.BackupAssigneeID != nil && *cp.BackupAssigneeID == uid) ||
+				(cp.ExternalAssigneeID != nil && *cp.ExternalAssigneeID == uid)
+			if !isMine {
+				continue
+			}
+		}
+		if filter.OnlyCritical && (strings.ToUpper(cp.Priority) != "P1" || cp.Status == "cerrada") {
+			continue
+		}
+		if filter.OnlyOverdue && !(cp.Status != "cerrada" && cp.DueAt != nil && cp.DueAt.Before(now)) {
+			continue
+		}
+		if filter.OnlyPendingConsult && cp.Status != "en_revision" && cp.Status != "pendiente_decision" {
+			continue
+		}
+		if q != "" {
+			hay := strings.ToLower(cp.Code + " " + cp.Title + " " + cp.Description + " " + cp.FaultCode + " " +
+				cp.Site + " " + cp.ClientName + " " + cp.Manufacturer + " " + cp.Model + " " + cp.SerialNumber + " " +
+				cp.AssetCode + " " + cp.PrimaryAssigneeName + " " + cp.BackupAssigneeName + " " + cp.SourceIncidentID)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, cp)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) UpdateWorkOrder(id int64, expectedVersion int, patch *models.WorkOrder) (*models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	existing, ok := r.workOrders[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if expectedVersion > 0 && existing.Version != expectedVersion {
+		return nil, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedVersion, existing.Version)
+	}
+	if strings.TrimSpace(patch.Title) != "" {
+		existing.Title = strings.TrimSpace(patch.Title)
+	}
+	if patch.Description != "" {
+		existing.Description = patch.Description
+	}
+	if patch.FaultCode != "" {
+		existing.FaultCode = patch.FaultCode
+	}
+	if strings.TrimSpace(patch.Priority) != "" {
+		existing.Priority = strings.ToUpper(strings.TrimSpace(patch.Priority))
+	}
+	if strings.TrimSpace(patch.OperationalStatus) != "" {
+		existing.OperationalStatus = strings.ToUpper(strings.TrimSpace(patch.OperationalStatus))
+	}
+	if strings.TrimSpace(patch.Status) != "" {
+		existing.Status = strings.ToLower(strings.TrimSpace(patch.Status))
+		if existing.Status == "cerrada" {
+			now := time.Now().UTC()
+			existing.ClosedAt = &now
+		}
+	}
+	if patch.PrimaryAssigneeID != nil {
+		if *patch.PrimaryAssigneeID <= 0 {
+			existing.PrimaryAssigneeID = nil
+		} else {
+			v := *patch.PrimaryAssigneeID
+			existing.PrimaryAssigneeID = &v
+		}
+	}
+	if patch.BackupAssigneeID != nil {
+		if *patch.BackupAssigneeID <= 0 {
+			existing.BackupAssigneeID = nil
+		} else {
+			v := *patch.BackupAssigneeID
+			existing.BackupAssigneeID = &v
+		}
+	}
+	if patch.ExternalAssigneeID != nil {
+		if *patch.ExternalAssigneeID <= 0 {
+			existing.ExternalAssigneeID = nil
+		} else {
+			v := *patch.ExternalAssigneeID
+			existing.ExternalAssigneeID = &v
+		}
+	}
+	if patch.NextAction != "" {
+		existing.NextAction = patch.NextAction
+	}
+	if patch.DueAt != nil {
+		t := patch.DueAt.UTC()
+		existing.DueAt = &t
+	}
+	existing.Version++
+	existing.UpdatedAt = time.Now().UTC()
+	cp := r.enrichWorkOrderLocked(existing)
 	return &cp, nil
 }
 
@@ -657,7 +929,87 @@ func (r *MemoryFieldServiceRepository) IsExternalUserAssignedToWorkOrder(workOrd
 	if !ok {
 		return false, nil
 	}
-	return wo.ExternalAssigneeID != nil && *wo.ExternalAssigneeID == userID, nil
+	return (wo.ExternalAssigneeID != nil && *wo.ExternalAssigneeID == userID) ||
+		(wo.PrimaryAssigneeID != nil && *wo.PrimaryAssigneeID == userID), nil
+}
+
+func (r *MemoryFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wo, ok := r.workOrders[iv.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cp := *iv
+	cp.ID = r.nextIntID
+	r.nextIntID++
+	cp.WorkOrderCode = wo.Code
+	cp.CreatedAt = now
+	if u, ok := r.users[cp.AuthorID]; ok {
+		cp.AuthorName = u.FullName
+		cp.AuthorRole = string(u.Role)
+	}
+	r.interventions[wo.ID] = append(r.interventions[wo.ID], &cp)
+
+	if strings.TrimSpace(cp.NextAction) != "" {
+		wo.NextAction = strings.TrimSpace(cp.NextAction)
+	}
+	if cp.NextDueAt != nil {
+		t := cp.NextDueAt.UTC()
+		wo.DueAt = &t
+	}
+	if strings.TrimSpace(newTicketStatus) != "" {
+		wo.Status = strings.ToLower(strings.TrimSpace(newTicketStatus))
+	}
+	wo.Version++
+	wo.UpdatedAt = now
+
+	retIv := cp
+	retWO := r.enrichWorkOrderLocked(wo)
+	return &retIv, &retWO, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListInterventionsByWorkOrder(workOrderID int64) ([]models.Intervention, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	list := r.interventions[workOrderID]
+	out := make([]models.Intervention, 0, len(list))
+	for i := len(list) - 1; i >= 0; i-- {
+		out = append(out, *list[i])
+	}
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListRecentInterventions(restrictExternalUID *int64, limit int) ([]models.Intervention, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	out := make([]models.Intervention, 0)
+	for woID, list := range r.interventions {
+		if restrictExternalUID != nil {
+			wo := r.workOrders[woID]
+			uid := *restrictExternalUID
+			if wo == nil || !((wo.ExternalAssigneeID != nil && *wo.ExternalAssigneeID == uid) || (wo.PrimaryAssigneeID != nil && *wo.PrimaryAssigneeID == uid)) {
+				continue
+			}
+		}
+		for _, iv := range list {
+			out = append(out, *iv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.After(out[j].CreatedAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (r *MemoryFieldServiceRepository) CreateAttachment(att *models.Attachment) (*models.Attachment, error) {

@@ -4,6 +4,7 @@ import React, { useState, useEffect } from "react"
 import Link from "next/link"
 import { HardwareSummaryData } from "@/types"
 import { fetchHardwareSummary } from "@/lib/api"
+import { buildOpenTicketHref } from "@/lib/fieldServiceApi"
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -20,6 +21,7 @@ import {
   ArrowRight,
   Stethoscope,
   FileText,
+  PlusCircle,
 } from "lucide-react"
 
 export const TSM_DEFAULT_PROCESSES: Record<number, string[]> = {
@@ -145,6 +147,23 @@ export function HardwareDashboard({ serverId }: HardwareDashboardProps) {
           >
             <Stethoscope className="h-3.5 w-3.5 text-cyan-400" />
             Diagnóstico CT
+          </Link>
+          <Link
+            href={buildOpenTicketHref({
+              origin: "telemetry_ct",
+              modality: "CT",
+              title: `Alerta Hardware CT99 (Tubo: ${tube.status}, Gantry: ${gantry.status})`,
+              description: `Desgaste tubo: ${tube.usage_percentage.toFixed(1)}% (${tube.accumulated_mas.toLocaleString()} mAs). Subsistemas TSM monitoreados: ${subsystems.length}.`,
+              priority: tube.status === "CRITICAL" || gantry.status === "CRITICAL" ? "P1" : tube.status === "WARNING" ? "P2" : "P3",
+              source_file: "gesys_ct99.log",
+              manufacturer: "GE Healthcare",
+              model: "CT99 / Revolution EVO",
+            })}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold transition-colors"
+            title="Abrir Orden de Trabajo desde el monitoreo CT"
+          >
+            <PlusCircle className="h-3.5 w-3.5" />
+            Abrir OT CT
           </Link>
           <Button
             variant="outline"

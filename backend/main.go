@@ -50,6 +50,7 @@ func main() {
 	authHandler := handlers.NewAuthHandler(fieldRepo)
 	assetsHandler := handlers.NewAssetsHandler(fieldRepo, authHandler)
 	attachmentsHandler := handlers.NewAttachmentsHandler(fieldRepo, attStorage, authHandler)
+	ticketsHandler := handlers.NewTicketsHandler(fieldRepo, authHandler)
 
 	mux := http.NewServeMux()
 
@@ -174,6 +175,17 @@ func main() {
 	mux.HandleFunc("/api/attachments/", attachmentsHandler.AttachmentsRouter)
 	mux.HandleFunc("/attachments", attachmentsHandler.AttachmentsRouter)
 	mux.HandleFunc("/attachments/", attachmentsHandler.AttachmentsRouter)
+
+	// ==============================================================
+	// Endpoints V1: Gestión Unificada de OT y Avances Rápidos (US-21..US-22)
+	// ==============================================================
+	mux.HandleFunc("/api/v1/tickets", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/api/v1/tickets/", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/api/tickets", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/api/tickets/", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/tickets", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/tickets/", ticketsHandler.TicketsRouter)
+	mux.HandleFunc("/api/v1/interventions/recent", authHandler.RequireAuth(ticketsHandler.RecentInterventionsHandler))
 
 	// Aplicar middleware CORS
 	serverHandler := handlers.CORSMiddleware(mux)

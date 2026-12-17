@@ -23,6 +23,8 @@ import {
   Table2,
   BookOpen,
   HardDrive,
+  Smartphone,
+  MessageSquarePlus,
   LucideIcon
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
@@ -291,6 +293,27 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
 ]
 
 export const COMMON_NAV_ITEMS: NavItemConfig[] = [
+  {
+    href: "/field",
+    label: "Campo Móvil & OT",
+    shortLabel: "Campo / OT",
+    icon: Smartphone,
+    description: "PWA de Campo: Inicio (Mis OT, críticas, vencidas), tickets unificados y avances (<2 min)",
+  },
+  {
+    href: "/field/advances",
+    label: "Avances Rápidos",
+    shortLabel: "Avances",
+    icon: MessageSquarePlus,
+    description: "Registro rápido de pruebas, observaciones y próximas acciones (<2 min)",
+  },
+  {
+    href: "/field/guides",
+    label: "Guías Técnicas",
+    shortLabel: "Guías",
+    icon: BookOpen,
+    description: "Biblioteca técnica por fabricante, modelo, código y síntoma",
+  },
   {
     href: "/assets",
     label: "Activos & Evidencias",

@@ -9,7 +9,7 @@ export function isPublicRoute(pathname: string | null | undefined): boolean {
 
 export function getDefaultRouteForRole(role?: UserRole): string {
   if (role === "externo") {
-    return "/assets"
+    return "/field"
   }
   return "/"
 }
@@ -52,6 +52,38 @@ export function canAccessRoute(
   // Perfil de sesión, matriz RBAC y auditoría (las pestañas internas se filtran por permiso)
   if (pathname === "/access" || pathname.startsWith("/access/")) {
     return { allowed: true }
+  }
+
+  // Operación de Campo PWA (US-21 / US-22): Inicio, Tickets, Avances y Guías
+  if (pathname === "/field/new") {
+    if (has("work_orders:create")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "work_orders:create",
+      reason: "Tu rol no tiene autorización para crear nuevas órdenes de trabajo.",
+    }
+  }
+  if (pathname === "/field/guides") {
+    if (has("guides:read")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "guides:read",
+      reason: "La biblioteca técnica de guías está restringida a personal técnico autorizado.",
+    }
+  }
+  if (pathname === "/field" || pathname.startsWith("/field/")) {
+    if (has("work_orders:read_all") || has("work_orders:read_assigned")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "work_orders:read_assigned",
+      reason: "Tu rol no tiene permisos para acceder al módulo de órdenes de trabajo.",
+    }
   }
 
   // Catálogo de activos y bóveda de evidencias (externo accede únicamente a evidencias compartidas)

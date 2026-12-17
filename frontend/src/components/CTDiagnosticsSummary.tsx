@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import { CTDiagnosticReport, IncidentEventRef, LogFileInfo } from "@/types"
 import { fetchCTDiagnosticsSummary, fetchLogFiles } from "@/lib/api"
+import { buildOpenTicketHref, WorkOrderPriority } from "@/lib/fieldServiceApi"
 import {
   getCachedDiagnosticsReport,
   setCachedDiagnosticsReport,
@@ -60,7 +61,21 @@ import {
   Table2,
   ArrowRight,
   X,
+  PlusCircle,
 } from "lucide-react"
+
+function mapAlarmToPriority(cat: string): WorkOrderPriority {
+  switch (cat) {
+    case "critical":
+      return "P1"
+    case "major":
+      return "P2"
+    case "minor":
+      return "P3"
+    default:
+      return "P4"
+  }
+}
 
 export type CTDiagnosticsView =
   | "overview"
@@ -810,6 +825,25 @@ export function CTDiagnosticsSummary({
                               >
                                 <ExternalLink className="w-3.5 h-3.5" />
                               </Button>
+                              <Link
+                                href={buildOpenTicketHref({
+                                  origin: "telemetry_ct",
+                                  modality: "CT",
+                                  title: inc.title,
+                                  description: `${inc.impact}${inc.exam_series_scan ? ` | Estudio: ${inc.exam_series_scan}` : ""} | Episodios: ${inc.episode_count} (${inc.related_events_count} eventos)`,
+                                  fault_code: inc.case_code,
+                                  priority: mapAlarmToPriority(inc.alarm_category),
+                                  source_incident_id: inc.id,
+                                  source_file: file_meta.filename,
+                                  source_sha256: file_meta.file_sha256,
+                                  manufacturer: "GE Healthcare",
+                                  model: "CT99 / Revolution EVO",
+                                })}
+                                className="inline-flex items-center gap-1 h-7 px-2 rounded-md bg-cyan-600/90 hover:bg-cyan-500 text-white text-[11px] font-semibold transition-colors"
+                                title="Abrir Orden de Trabajo unificada prellenada con este incidente CT"
+                              >
+                                <PlusCircle className="w-3.5 h-3.5" /> Abrir OT
+                              </Link>
                             </div>
                           </td>
                         </tr>

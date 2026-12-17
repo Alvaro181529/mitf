@@ -353,34 +353,54 @@ type Asset struct {
 }
 
 type WorkOrder struct {
-	ID                 int64      `json:"id"`
-	Code               string     `json:"code"`
-	AssetID            int64      `json:"asset_id"`
-	Origin             string     `json:"origin"` // manual, telemetry
-	SourceLogRef       string     `json:"source_log_ref,omitempty"`
-	Title              string     `json:"title"`
-	Description        string     `json:"description"`
-	FaultCode          string     `json:"fault_code,omitempty"`
-	Priority           string     `json:"priority"` // P1, P2, P3, P4
-	OperationalStatus  string     `json:"operational_status"`
-	Status             string     `json:"status"` // recibida, asignada, en_diagnostico, ...
-	PrimaryAssigneeID  *int64     `json:"primary_assignee_id,omitempty"`
-	BackupAssigneeID   *int64     `json:"backup_assignee_id,omitempty"`
-	ExternalAssigneeID *int64     `json:"external_assignee_id,omitempty"`
-	NextAction         string     `json:"next_action,omitempty"`
-	DueAt              *time.Time `json:"due_at,omitempty"`
-	Version            int        `json:"version"`
-	IdempotencyKey     string     `json:"idempotency_key,omitempty"`
-	CreatedBy          *int64     `json:"created_by,omitempty"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-	ClosedAt           *time.Time `json:"closed_at,omitempty"`
+	ID                   int64      `json:"id"`
+	Code                 string     `json:"code"`
+	AssetID              int64      `json:"asset_id,omitempty"`
+	AssetCode            string     `json:"asset_code,omitempty"`
+	Site                 string     `json:"site"`
+	ClientName           string     `json:"client_name,omitempty"`
+	Modality             string     `json:"modality,omitempty"` // CT, MRI, XR, ANGIO
+	Manufacturer         string     `json:"manufacturer,omitempty"`
+	Model                string     `json:"model,omitempty"`
+	SerialNumber         string     `json:"serial_number,omitempty"`
+	Origin               string     `json:"origin"` // manual, telemetry_ct, telemetry_mri
+	SourceIncidentID     string     `json:"source_incident_id,omitempty"`
+	SourceFile           string     `json:"source_file,omitempty"`
+	SourceSHA256         string     `json:"source_sha256,omitempty"`
+	SourceLogRef         string     `json:"source_log_ref,omitempty"`
+	Title                string     `json:"title"`
+	Description          string     `json:"description"`
+	FaultCode            string     `json:"fault_code,omitempty"`
+	Priority             string     `json:"priority"` // P1, P2, P3, P4
+	OperationalStatus    string     `json:"operational_status"`
+	Status               string     `json:"status"` // recibida, asignada, en_diagnostico, en_revision, escalada, pendiente_decision, en_ejecucion, en_verificacion, cerrada, reabierta
+	PrimaryAssigneeID    *int64     `json:"primary_assignee_id,omitempty"`
+	PrimaryAssigneeName  string     `json:"primary_assignee_name,omitempty"`
+	BackupAssigneeID     *int64     `json:"backup_assignee_id,omitempty"`
+	BackupAssigneeName   string     `json:"backup_assignee_name,omitempty"`
+	ExternalAssigneeID   *int64     `json:"external_assignee_id,omitempty"`
+	ExternalAssigneeName string     `json:"external_assignee_name,omitempty"`
+	NextAction           string     `json:"next_action,omitempty"`
+	DueAt                *time.Time `json:"due_at,omitempty"`
+	Version              int        `json:"version"`
+	IdempotencyKey       string     `json:"idempotency_key,omitempty"`
+	CreatedBy            *int64     `json:"created_by,omitempty"`
+	CreatedByName        string     `json:"created_by_name,omitempty"`
+	InterventionsCount   int        `json:"interventions_count"`
+	AttachmentsCount     int        `json:"attachments_count"`
+	IsOverdue            bool       `json:"is_overdue"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+	ClosedAt             *time.Time `json:"closed_at,omitempty"`
 }
 
 type Intervention struct {
 	ID                    int64      `json:"id"`
 	WorkOrderID           int64      `json:"work_order_id"`
+	WorkOrderCode         string     `json:"work_order_code,omitempty"`
 	AuthorID              int64      `json:"author_id"`
+	AuthorName            string     `json:"author_name,omitempty"`
+	AuthorRole            string     `json:"author_role,omitempty"`
 	Type                  string     `json:"type"` // prueba, observacion, accion, consulta, conclusion, verificacion
 	Description           string     `json:"description"`
 	Result                string     `json:"result,omitempty"`
@@ -388,6 +408,78 @@ type Intervention struct {
 	NextDueAt             *time.Time `json:"next_due_at,omitempty"`
 	EvidenceJustification string     `json:"evidence_justification,omitempty"`
 	CreatedAt             time.Time  `json:"created_at"`
+}
+
+// WorkOrderSummary agrega indicadores operativos para la pantalla Inicio móvil (US-21).
+type WorkOrderSummary struct {
+	MyTickets            int            `json:"my_tickets"`
+	CriticalP1           int            `json:"critical_p1"`
+	Overdue              int            `json:"overdue"`
+	PendingConsultations int            `json:"pending_consultations"`
+	TotalOpen            int            `json:"total_open"`
+	TotalAll             int            `json:"total_all"`
+	ByOrigin             map[string]int `json:"by_origin"`
+	ByStatus             map[string]int `json:"by_status"`
+	ByPriority           map[string]int `json:"by_priority"`
+}
+
+// Helpers de validación de dominio para US-21 / US-22
+
+func IsValidPriority(p string) bool {
+	switch strings.ToUpper(strings.TrimSpace(p)) {
+	case "P1", "P2", "P3", "P4":
+		return true
+	default:
+		return false
+	}
+}
+
+// DefaultDueAtForPriority aplica las metas de escalamiento propuestas por Dirección SIGNA:
+// P1: 2h, P2: 4h, P3: 24h, P4: 48h (en UTC).
+func DefaultDueAtForPriority(p string, now time.Time) time.Time {
+	base := now.UTC()
+	switch strings.ToUpper(strings.TrimSpace(p)) {
+	case "P1":
+		return base.Add(2 * time.Hour)
+	case "P2":
+		return base.Add(4 * time.Hour)
+	case "P3":
+		return base.Add(24 * time.Hour)
+	default:
+		return base.Add(48 * time.Hour)
+	}
+}
+
+func NormalizeWorkOrderOrigin(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "telemetry_ct", "ct", "auto_ct":
+		return "telemetry_ct"
+	case "telemetry_mri", "mri", "auto_mri":
+		return "telemetry_mri"
+	case "telemetry":
+		return "telemetry_ct"
+	default:
+		return "manual"
+	}
+}
+
+func IsValidWorkOrderStatus(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "recibida", "asignada", "en_diagnostico", "en_revision", "escalada",
+		"pendiente_decision", "en_ejecucion", "en_verificacion", "cerrada", "reabierta":
+		return true
+	default:
+		return false
+	}
+}
+
+func NormalizeInterventionType(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
 }
 
 // Attachment representa evidencia privada con integridad SHA-256 y control de acceso RBAC (US-20).

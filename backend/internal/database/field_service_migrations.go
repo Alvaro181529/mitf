@@ -69,8 +69,17 @@ const FieldServiceMigrationSQL = `
 	CREATE TABLE IF NOT EXISTS work_orders (
 		id BIGSERIAL PRIMARY KEY,
 		code VARCHAR(50) NOT NULL UNIQUE,
-		asset_id BIGINT NOT NULL REFERENCES assets(id) ON DELETE RESTRICT,
+		asset_id BIGINT REFERENCES assets(id) ON DELETE SET NULL,
+		site VARCHAR(200) NOT NULL DEFAULT '',
+		client_name VARCHAR(200) NOT NULL DEFAULT 'SIGNA',
+		modality VARCHAR(50) NOT NULL DEFAULT 'CT',
+		manufacturer VARCHAR(120) NOT NULL DEFAULT '',
+		model VARCHAR(150) NOT NULL DEFAULT '',
+		serial_number VARCHAR(120) NOT NULL DEFAULT '',
 		origin VARCHAR(30) NOT NULL DEFAULT 'manual',
+		source_incident_id VARCHAR(120) DEFAULT '',
+		source_file VARCHAR(255) DEFAULT '',
+		source_sha256 VARCHAR(64) DEFAULT '',
 		source_log_ref VARCHAR(255) DEFAULT '',
 		title VARCHAR(255) NOT NULL,
 		description TEXT NOT NULL DEFAULT '',
@@ -90,6 +99,17 @@ const FieldServiceMigrationSQL = `
 		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
 		closed_at TIMESTAMP WITH TIME ZONE
 	);
+	ALTER TABLE work_orders ALTER COLUMN asset_id DROP NOT NULL;
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS site VARCHAR(200) NOT NULL DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS client_name VARCHAR(200) NOT NULL DEFAULT 'SIGNA';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS modality VARCHAR(50) NOT NULL DEFAULT 'CT';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS manufacturer VARCHAR(120) NOT NULL DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS model VARCHAR(150) NOT NULL DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS serial_number VARCHAR(120) NOT NULL DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS source_incident_id VARCHAR(120) DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS source_file VARCHAR(255) DEFAULT '';
+	ALTER TABLE work_orders ADD COLUMN IF NOT EXISTS source_sha256 VARCHAR(64) DEFAULT '';
+	CREATE INDEX IF NOT EXISTS idx_work_orders_origin ON work_orders(origin);
 	CREATE INDEX IF NOT EXISTS idx_work_orders_asset_id ON work_orders(asset_id);
 	CREATE INDEX IF NOT EXISTS idx_work_orders_status ON work_orders(status);
 	CREATE INDEX IF NOT EXISTS idx_work_orders_priority ON work_orders(priority);

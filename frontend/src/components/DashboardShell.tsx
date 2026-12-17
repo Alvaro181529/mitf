@@ -7,6 +7,7 @@ import { useApp } from "@/context/AppContext"
 import { useAuth } from "@/context/AuthContext"
 import { Sidebar } from "@/components/Sidebar"
 import { TopNavbar } from "@/components/TopNavbar"
+import { MobileFieldNav } from "@/components/MobileFieldNav"
 import { canAccessRoute, getDefaultRouteForRole, isPublicRoute } from "@/lib/routeAccess"
 import { Lock, ShieldAlert, Loader2, LogIn, ArrowLeft } from "lucide-react"
 
@@ -91,7 +92,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       >
         <TopNavbar />
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-6">
           {routeAccess.allowed ? (
             children
           ) : (
@@ -128,6 +129,9 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           )}
         </main>
       </div>
+
+      {/* Barra inferior táctil PWA para dispositivos móviles (US-21) */}
+      <MobileFieldNav />
     </div>
   )
 }

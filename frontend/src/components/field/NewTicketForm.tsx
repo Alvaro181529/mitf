@@ -1,0 +1,597 @@
+"use client"
+
+import React, { useState, useEffect } from "react"
+import { useRouter } from "next/navigation"
+import Link from "next/link"
+import { useAuth } from "@/context/AuthContext"
+import {
+  AssetRecord,
+  AuthUser,
+  WorkOrderOrigin,
+  WorkOrderPriority,
+  fetchAssets,
+  fetchUsers,
+  createTicket,
+  uploadAttachment,
+  generateOperationUUID,
+} from "@/lib/fieldServiceApi"
+import {
+  Camera,
+  AlertTriangle,
+  CheckCircle2,
+  Radio,
+  ArrowLeft,
+  Fingerprint,
+  Upload,
+  X,
+  Users,
+} from "lucide-react"
+
+const PRIORITY_OPTIONS: { value: WorkOrderPriority; label: string; sla: string; cls: string }[] = [
+  { value: "P1", label: "P1 Crítica", sla: "Resp 15m · Esc 2h", cls: "border-rose-600 bg-rose-950/60 text-rose-200" },
+  { value: "P2", label: "P2 Alta", sla: "Resp 30m · Esc 4h", cls: "border-orange-600 bg-orange-950/60 text-orange-200" },
+  { value: "P3", label: "P3 Media", sla: "Resp 2h · Esc 24h", cls: "border-amber-600 bg-amber-950/60 text-amber-200" },
+  { value: "P4", label: "P4 Baja", sla: "Resp 24h · Esc 48h", cls: "border-sky-600 bg-sky-950/60 text-sky-200" },
+]
+
+function readInitialQueryParams(): Record<string, string> {
+  if (typeof window === "undefined") return {}
+  const sp = new URLSearchParams(window.location.search)
+  const out: Record<string, string> = {}
+  sp.forEach((v, k) => {
+    out[k] = v
+  })
+  return out
+}
+
+export function NewTicketForm() {
+  const router = useRouter()
+  const { token, user } = useAuth()
+
+  // Leer prellenado inicial desde alertas CT / MRI una sola vez sin cascading renders
+  const [initialParams] = useState<Record<string, string>>(() => readInitialQueryParams())
+  const initialOrigin: WorkOrderOrigin =
+    initialParams.origin === "telemetry_ct" || initialParams.origin === "telemetry_mri"
+      ? initialParams.origin
+      : "manual"
+  const initialPrio: WorkOrderPriority =
+    initialParams.priority === "P1" ||
+    initialParams.priority === "P2" ||
+    initialParams.priority === "P3" ||
+    initialParams.priority === "P4"
+      ? initialParams.priority
+      : "P2"
+
+  // UUID idempotente fijo para este formulario (evita duplicados ante reintentos de red móvil)
+  const [operationUUID, setOperationUUID] = useState<string>(() => generateOperationUUID())
+
+  const [assets, setAssets] = useState<AssetRecord[]>([])
+  const [users, setUsers] = useState<AuthUser[]>([])
+
+  // Campos del ticket
+  const [origin] = useState<WorkOrderOrigin>(initialOrigin)
+  const [sourceIncidentId] = useState(initialParams.source_incident_id || "")
+  const [sourceFile] = useState(initialParams.source_file || "")
+  const [sourceSHA256] = useState(initialParams.source_sha256 || "")
+  const [sourceLogRef] = useState(initialParams.source_log_ref || "")
+
+  const [assetId, setAssetId] = useState<string>("")
+  const [site, setSite] = useState(initialParams.site || "Sede Central SIGNA")
+  const [clientName, setClientName] = useState("SIGNA Diagnóstico")
+  const [modality, setModality] = useState(initialParams.modality || "CT")
+  const [manufacturer, setManufacturer] = useState(initialParams.manufacturer || "GE Healthcare")
+  const [modelName, setModelName] = useState(initialParams.model || "")
+  const [serialNumber, setSerialNumber] = useState("")
+
+  const [title, setTitle] = useState(initialParams.title || "")
+  const [description, setDescription] = useState(initialParams.description || "")
+  const [faultCode, setFaultCode] = useState(initialParams.fault_code || "")
+  const [priority, setPriority] = useState<WorkOrderPriority>(initialPrio)
+  const [operationalStatus, setOperationalStatus] = useState(initialPrio === "P1" ? "DOWN" : "DEGRADED")
+  const [primaryAssigneeId, setPrimaryAssigneeId] = useState<string>("")
+  const [backupAssigneeId, setBackupAssigneeId] = useState<string>("")
+  const [nextAction, setNextAction] = useState("")
+
+  // Evidencias (foto directa de cámara o archivo de log)
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  const [uploadProgress, setUploadProgress] = useState<number>(0)
+
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const infoBanner =
+    origin === "telemetry_ct"
+      ? "Prellenado desde alerta/incidente del Tomógrafo CT — se conservará la trazabilidad forense."
+      : origin === "telemetry_mri"
+      ? "Prellenado desde alerta del Resonador Magnético MRI 1.5T — se conservará la trazabilidad."
+      : null
+
+  // Cargar catálogo de activos y usuarios internos para selección rápida
+  useEffect(() => {
+    let active = true
+    const run = async () => {
+      if (!token) return
+      try {
+        const [assetsRes, usersRes] = await Promise.all([
+          fetchAssets(token).catch(() => ({ total: 0, data: [] })),
+          fetchUsers(token).catch(() => ({ total: 0, data: [] })),
+        ])
+        if (!active) return
+        setAssets(assetsRes.data || [])
+        const activeUsers = (usersRes.data || []).filter((u) => u.is_active && u.role !== "externo")
+        setUsers(activeUsers)
+
+        // Preseleccionar activo coincidente con la modalidad si viene de alerta CT/MRI
+        if (typeof window !== "undefined") {
+          const sp = new URLSearchParams(window.location.search)
+          const qMod = sp.get("modality")
+          if (qMod && assetsRes.data.length > 0) {
+            const match = assetsRes.data.find((a) => a.modality.toUpperCase() === qMod.toUpperCase())
+            if (match) {
+              setAssetId(String(match.id))
+              setSite(match.site)
+              setClientName(match.client_name)
+              setManufacturer(match.manufacturer)
+              setModelName(match.model)
+              setSerialNumber(match.serial_number)
+            }
+          }
+        }
+        if (user && !primaryAssigneeId) {
+          setPrimaryAssigneeId(String(user.id))
+        }
+      } catch {
+        // Ignorar errores secundarios
+      }
+    }
+    void run()
+    return () => {
+      active = false
+    }
+  }, [token, user, primaryAssigneeId])
+
+  const handleSelectAsset = (val: string) => {
+    setAssetId(val)
+    const found = assets.find((a) => String(a.id) === val)
+    if (found) {
+      setSite(found.site)
+      setClientName(found.client_name)
+      setModality(found.modality)
+      setManufacturer(found.manufacturer)
+      setModelName(found.model)
+      setSerialNumber(found.serial_number)
+    }
+  }
+
+  const sameAssigneeError =
+    primaryAssigneeId !== "" &&
+    backupAssigneeId !== "" &&
+    primaryAssigneeId === backupAssigneeId
+
+  const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : []
+    if (files.length > 0) {
+      setSelectedFiles((prev) => [...prev, ...files])
+    }
+    e.target.value = ""
+  }
+
+  const removeFile = (idx: number) => {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+  }
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!token) return
+    if (sameAssigneeError) {
+      setError("El responsable principal (titular) y el respaldo deben ser personas distintas.")
+      return
+    }
+    if (!title.trim()) {
+      setError("Describe brevemente la falla para registrar la orden de trabajo.")
+      return
+    }
+
+    setSubmitting(true)
+    setError(null)
+    setUploadProgress(0)
+    try {
+      const res = await createTicket(token, {
+        operation_uuid: operationUUID,
+        asset_id: assetId ? Number(assetId) : undefined,
+        site: site.trim(),
+        client_name: clientName.trim() || "SIGNA",
+        modality,
+        manufacturer: manufacturer.trim(),
+        model: modelName.trim(),
+        serial_number: serialNumber.trim(),
+        origin,
+        source_incident_id: sourceIncidentId.trim() || undefined,
+        source_file: sourceFile.trim() || undefined,
+        source_sha256: sourceSHA256.trim() || undefined,
+        source_log_ref: sourceLogRef.trim() || undefined,
+        title: title.trim(),
+        description: description.trim(),
+        fault_code: faultCode.trim() || undefined,
+        priority,
+        operational_status: operationalStatus,
+        primary_assignee_id: primaryAssigneeId ? Number(primaryAssigneeId) : null,
+        backup_assignee_id: backupAssigneeId ? Number(backupAssigneeId) : null,
+        next_action: nextAction.trim() || undefined,
+      })
+
+      // Subir fotos/logs adjuntos en bóveda privada (US-20) asociados a la nueva OT
+      if (selectedFiles.length > 0) {
+        for (let i = 0; i < selectedFiles.length; i++) {
+          const f = selectedFiles[i]
+          await uploadAttachment(token, f, {
+            work_order_id: res.data.id,
+            asset_id: res.data.asset_id || undefined,
+            onProgress: (pct) => {
+              const overall = Math.round(((i + pct / 100) / selectedFiles.length) * 100)
+              setUploadProgress(overall)
+            },
+          })
+        }
+      }
+
+      // Regenerar UUID tras éxito y navegar al detalle de la OT
+      setOperationUUID(generateOperationUUID())
+      router.push(`/field/tickets/${res.data.id}`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Error creando la orden de trabajo")
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="max-w-3xl mx-auto space-y-5">
+      <div className="flex items-center justify-between gap-2">
+        <Link
+          href="/field"
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-cyan-300"
+        >
+          <ArrowLeft className="w-4 h-4" /> Volver a Inicio de Campo
+        </Link>
+        <span
+          className="inline-flex items-center gap-1 text-[10px] font-mono text-slate-400 bg-slate-900 border border-slate-800 px-2 py-1 rounded-lg"
+          title="Clave UUID idempotente: previene tickets duplicados si reintentas sin señal estable"
+        >
+          <Fingerprint className="w-3 h-3 text-cyan-400" />
+          UUID: {operationUUID.slice(0, 12)}…
+        </span>
+      </div>
+
+      {infoBanner && (
+        <div className="rounded-xl border border-cyan-700/60 bg-cyan-950/40 p-3.5 text-xs text-cyan-200 flex items-start gap-2.5">
+          <Radio className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-semibold">{infoBanner}</p>
+            {(sourceIncidentId || sourceFile) && (
+              <p className="font-mono text-[11px] text-cyan-300/90">
+                {sourceIncidentId ? `Incidente: ${sourceIncidentId}` : ""}
+                {sourceFile ? ` · Archivo: ${sourceFile}` : ""}
+                {sourceSHA256 ? ` · SHA-256: ${sourceSHA256.slice(0, 14)}…` : ""}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {error && (
+        <div className="rounded-xl border border-rose-800/70 bg-rose-950/60 p-3.5 text-xs sm:text-sm text-rose-200 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-5">
+        {/* Bloque 1: Prioridad P1–P4 (botones táctiles grandes) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
+            1. Prioridad y Estado Operativo *
+          </label>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {PRIORITY_OPTIONS.map((opt) => {
+              const selected = priority === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type="button"
+                  onClick={() => setPriority(opt.value)}
+                  className={`p-3 rounded-xl border text-left transition-all active:scale-95 ${
+                    selected
+                      ? opt.cls
+                      : "border-slate-800 bg-slate-950/60 text-slate-400 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="text-xs sm:text-sm font-bold">{opt.label}</div>
+                  <div className="text-[10px] opacity-80 mt-0.5">{opt.sla}</div>
+                </button>
+              )
+            })}
+          </div>
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            {[
+              { v: "DOWN", l: "Detenido (DOWN)" },
+              { v: "DEGRADED", l: "Degradado" },
+              { v: "OPERATIONAL", l: "Operativo c/ aviso" },
+            ].map((st) => (
+              <button
+                key={st.v}
+                type="button"
+                onClick={() => setOperationalStatus(st.v)}
+                className={`py-2 px-2 rounded-lg text-xs font-semibold border transition-colors ${
+                  operationalStatus === st.v
+                    ? "bg-cyan-950/80 text-cyan-200 border-cyan-600/70"
+                    : "bg-slate-950/50 text-slate-400 border-slate-800"
+                }`}
+              >
+                {st.l}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Bloque 2: Equipo / Activo */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
+            2. Equipo / Activo y Sitio *
+          </label>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">
+              Seleccionar del catálogo de activos (autocompleta datos)
+            </label>
+            <select
+              value={assetId}
+              onChange={(e) => handleSelectAsset(e.target.value)}
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="">— Ingresar equipo manualmente —</option>
+              {assets.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.asset_code} · {a.modality} · {a.manufacturer} {a.model} ({a.site})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Sitio / Hospital *</label>
+              <input
+                type="text"
+                required={!assetId}
+                value={site}
+                onChange={(e) => setSite(e.target.value)}
+                placeholder="Ej. Sede Central SIGNA"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Modalidad</label>
+              <select
+                value={modality}
+                onChange={(e) => setModality(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="CT">Tomógrafo (CT)</option>
+                <option value="MRI">Resonador (MRI)</option>
+                <option value="XR">Rayos X (XR)</option>
+                <option value="ANGIO">Angiógrafo (ANGIO)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Fabricante</label>
+              <input
+                type="text"
+                value={manufacturer}
+                onChange={(e) => setManufacturer(e.target.value)}
+                placeholder="GE Healthcare / Philips"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Modelo *</label>
+              <input
+                type="text"
+                required={!assetId}
+                value={modelName}
+                onChange={(e) => setModelName(e.target.value)}
+                placeholder="Ej. Revolution EVO / Signa 1.5T"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs text-slate-400 mb-1">Serie (si disponible)</label>
+              <input
+                type="text"
+                value={serialNumber}
+                onChange={(e) => setSerialNumber(e.target.value)}
+                placeholder="Número de serie del equipo"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Bloque 3: Descripción de la Falla y Códigos */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
+            3. Falla Reportada y Próxima Acción *
+          </label>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Resumen de la falla *</label>
+            <input
+              type="text"
+              required
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Ej. Aborto de escaneo con alarma en Filtro B / Ruido en mesa"
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Código de error / Ermes (opcional)</label>
+              <input
+                type="text"
+                value={faultCode}
+                onChange={(e) => setFaultCode(e.target.value)}
+                placeholder="Ej. 260134640, 260100090, PCFT-FAN-0"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm font-mono text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Próxima acción inmediata</label>
+              <input
+                type="text"
+                value={nextAction}
+                onChange={(e) => setNextAction(e.target.value)}
+                placeholder="Ej. Medir voltaje y verificar conector en sala"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">Observaciones / contexto inicial</label>
+            <textarea
+              rows={3}
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Condiciones observadas en sitio, pruebas iniciales o impacto en operación..."
+              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+            />
+          </div>
+        </div>
+
+        {/* Bloque 4: Responsable Titular y Respaldo (distintos) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-cyan-400" />
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              4. Responsable Principal y Respaldo (Continuidad)
+            </label>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Titular</label>
+              <select
+                value={primaryAssigneeId}
+                onChange={(e) => setPrimaryAssigneeId(e.target.value)}
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              >
+                <option value="">— Sin asignar (Recibida) —</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name} ({u.role_label})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Respaldo (debe ser distinto al titular)</label>
+              <select
+                value={backupAssigneeId}
+                onChange={(e) => setBackupAssigneeId(e.target.value)}
+                className={`w-full rounded-xl border bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none ${
+                  sameAssigneeError ? "border-rose-500" : "border-slate-700 focus:border-cyan-500"
+                }`}
+              >
+                <option value="">— Opcional —</option>
+                {users.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.full_name} ({u.role_label})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          {sameAssigneeError && (
+            <p className="text-xs text-rose-300 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+              Regla SIGNA: El titular y el respaldo deben ser personas diferentes.
+            </p>
+          )}
+        </div>
+
+        {/* Bloque 5: Cámara directa y adjuntos privados (US-20) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
+          <label className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
+            5. Fotografías o Logs (opcional — almacenamiento privado SHA-256)
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 cursor-pointer active:scale-95">
+              <Camera className="w-4 h-4 text-cyan-400" />
+              Tomar Foto
+              <input
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleFilePick}
+                className="hidden"
+              />
+            </label>
+            <label className="flex items-center justify-center gap-2 py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-100 cursor-pointer active:scale-95">
+              <Upload className="w-4 h-4 text-emerald-400" />
+              Galería / Log
+              <input
+                type="file"
+                multiple
+                onChange={handleFilePick}
+                className="hidden"
+              />
+            </label>
+          </div>
+          {selectedFiles.length > 0 && (
+            <div className="space-y-1.5">
+              {selectedFiles.map((f, idx) => (
+                <div
+                  key={`${f.name}-${idx}`}
+                  className="flex items-center justify-between text-xs bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2"
+                >
+                  <span className="truncate text-slate-200">{f.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeFile(idx)}
+                    className="text-slate-400 hover:text-rose-400 ml-2"
+                    title="Quitar archivo"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          {submitting && uploadProgress > 0 && (
+            <div className="space-y-1">
+              <div className="h-2 rounded-full bg-slate-800 overflow-hidden">
+                <div
+                  className="h-full bg-cyan-500 transition-all"
+                  style={{ width: `${uploadProgress}%` }}
+                />
+              </div>
+              <p className="text-[11px] text-cyan-300 font-mono">Subiendo evidencias: {uploadProgress}%</p>
+            </div>
+          )}
+        </div>
+
+        {/* Botón de envío grande táctil */}
+        <button
+          type="submit"
+          disabled={submitting || sameAssigneeError}
+          className="w-full flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm sm:text-base font-bold shadow-lg shadow-cyan-600/25 transition-all disabled:opacity-50 min-h-[52px]"
+        >
+          {submitting ? (
+            <>Guardando OT y evidencias...</>
+          ) : (
+            <>
+              <CheckCircle2 className="w-5 h-5" />
+              Crear Orden de Trabajo ({origin === "manual" ? "Manual" : origin === "telemetry_ct" ? "Auto CT" : "Auto MRI"})
+            </>
+          )}
+        </button>
+      </form>
+    </div>
+  )
+}

@@ -489,46 +489,72 @@ func (r *PostgresFieldServiceRepository) UpdateAsset(id int64, patch *models.Ass
 	return r.GetAssetByID(id)
 }
 
-func (r *PostgresFieldServiceRepository) CreateWorkOrder(wo *models.WorkOrder) (*models.WorkOrder, error) {
-	now := time.Now().UTC()
-	code := wo.Code
-	if code == "" {
-		code = fmt.Sprintf("OT-%d-%s", now.Year(), GenerateSecureID("")[:6])
+func sqlNullInt64(v int64) interface{} {
+	if v <= 0 {
+		return nil
 	}
-	var id int64
-	err := r.db.QueryRow(`
-		INSERT INTO work_orders (code, asset_id, origin, source_log_ref, title, description, fault_code, priority, operational_status, status, primary_assignee_id, backup_assignee_id, external_assignee_id, next_action, due_at, version, idempotency_key, created_by, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,1,$16,$17,$18,$18)
-		RETURNING id
-	`, code, wo.AssetID, wo.Origin, wo.SourceLogRef, wo.Title, wo.Description, wo.FaultCode, wo.Priority,
-		wo.OperationalStatus, wo.Status, wo.PrimaryAssigneeID, wo.BackupAssigneeID, wo.ExternalAssigneeID,
-		wo.NextAction, wo.DueAt, sqlNullStr(wo.IdempotencyKey), wo.CreatedBy, now).Scan(&id)
-	if err != nil {
-		return nil, err
-	}
-	return r.GetWorkOrderByID(id)
+	return v
 }
 
-func (r *PostgresFieldServiceRepository) GetWorkOrderByID(id int64) (*models.WorkOrder, error) {
+const workOrderSelectCols = `
+	w.id, w.code, w.asset_id, COALESCE(a.asset_code, ''),
+	CASE WHEN w.site <> '' THEN w.site ELSE COALESCE(a.site, '') END,
+	CASE WHEN w.client_name <> '' THEN w.client_name ELSE COALESCE(a.client_name, 'SIGNA') END,
+	CASE WHEN w.modality <> '' THEN w.modality ELSE COALESCE(a.modality, 'CT') END,
+	CASE WHEN w.manufacturer <> '' THEN w.manufacturer ELSE COALESCE(a.manufacturer, '') END,
+	CASE WHEN w.model <> '' THEN w.model ELSE COALESCE(a.model, '') END,
+	CASE WHEN w.serial_number <> '' THEN w.serial_number ELSE COALESCE(a.serial_number, '') END,
+	w.origin, COALESCE(w.source_incident_id, ''), COALESCE(w.source_file, ''), COALESCE(w.source_sha256, ''),
+	COALESCE(w.source_log_ref, ''), w.title, w.description, COALESCE(w.fault_code, ''),
+	w.priority, w.operational_status, w.status,
+	w.primary_assignee_id, COALESCE(up.full_name, ''),
+	w.backup_assignee_id, COALESCE(ub.full_name, ''),
+	w.external_assignee_id, COALESCE(ue.full_name, ''),
+	COALESCE(w.next_action, ''), w.due_at, w.version, w.idempotency_key,
+	w.created_by, COALESCE(uc.full_name, ''),
+	(SELECT COUNT(*) FROM interventions iv WHERE iv.work_order_id = w.id),
+	(SELECT COUNT(*) FROM attachments at WHERE at.work_order_id = w.id),
+	w.created_at, w.updated_at, w.closed_at
+`
+
+const workOrderFromJoins = `
+	FROM work_orders w
+	LEFT JOIN assets a ON a.id = w.asset_id
+	LEFT JOIN users up ON up.id = w.primary_assignee_id
+	LEFT JOIN users ub ON ub.id = w.backup_assignee_id
+	LEFT JOIN users ue ON ue.id = w.external_assignee_id
+	LEFT JOIN users uc ON uc.id = w.created_by
+`
+
+func scanWorkOrder(row interface {
+	Scan(dest ...interface{}) error
+}) (*models.WorkOrder, error) {
 	var wo models.WorkOrder
-	var primaryID, backupID, extID, createdBy sql.NullInt64
+	var assetID, primaryID, backupID, extID, createdBy sql.NullInt64
 	var dueAt, closedAt sql.NullTime
 	var idemp sql.NullString
-	err := r.db.QueryRow(`
-		SELECT id, code, asset_id, origin, source_log_ref, title, description, fault_code, priority,
-		       operational_status, status, primary_assignee_id, backup_assignee_id, external_assignee_id,
-		       next_action, due_at, version, idempotency_key, created_by, created_at, updated_at, closed_at
-		FROM work_orders WHERE id = $1
-	`, id).Scan(
-		&wo.ID, &wo.Code, &wo.AssetID, &wo.Origin, &wo.SourceLogRef, &wo.Title, &wo.Description,
-		&wo.FaultCode, &wo.Priority, &wo.OperationalStatus, &wo.Status, &primaryID, &backupID, &extID,
-		&wo.NextAction, &dueAt, &wo.Version, &idemp, &createdBy, &wo.CreatedAt, &wo.UpdatedAt, &closedAt,
+	err := row.Scan(
+		&wo.ID, &wo.Code, &assetID, &wo.AssetCode,
+		&wo.Site, &wo.ClientName, &wo.Modality, &wo.Manufacturer, &wo.Model, &wo.SerialNumber,
+		&wo.Origin, &wo.SourceIncidentID, &wo.SourceFile, &wo.SourceSHA256,
+		&wo.SourceLogRef, &wo.Title, &wo.Description, &wo.FaultCode,
+		&wo.Priority, &wo.OperationalStatus, &wo.Status,
+		&primaryID, &wo.PrimaryAssigneeName,
+		&backupID, &wo.BackupAssigneeName,
+		&extID, &wo.ExternalAssigneeName,
+		&wo.NextAction, &dueAt, &wo.Version, &idemp,
+		&createdBy, &wo.CreatedByName,
+		&wo.InterventionsCount, &wo.AttachmentsCount,
+		&wo.CreatedAt, &wo.UpdatedAt, &closedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, ErrNotFound
 		}
 		return nil, err
+	}
+	if assetID.Valid {
+		wo.AssetID = assetID.Int64
 	}
 	if primaryID.Valid {
 		v := primaryID.Int64
@@ -559,15 +585,398 @@ func (r *PostgresFieldServiceRepository) GetWorkOrderByID(id int64) (*models.Wor
 	}
 	wo.CreatedAt = wo.CreatedAt.UTC()
 	wo.UpdatedAt = wo.UpdatedAt.UTC()
+	wo.IsOverdue = wo.Status != "cerrada" && wo.DueAt != nil && wo.DueAt.Before(time.Now().UTC())
 	return &wo, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateWorkOrder(wo *models.WorkOrder) (*models.WorkOrder, error) {
+	if wo.IdempotencyKey != "" {
+		if existing, err := r.GetWorkOrderByIdempotencyKey(wo.IdempotencyKey); err == nil {
+			return existing, ErrDuplicate
+		}
+	}
+	now := time.Now().UTC()
+	code := wo.Code
+	if code == "" {
+		code = fmt.Sprintf("OT-%d-%s", now.Year(), strings.ToUpper(GenerateSecureID("")[:6]))
+	}
+	origin := wo.Origin
+	if origin == "" {
+		origin = "manual"
+	}
+	priority := wo.Priority
+	if priority == "" {
+		priority = "P3"
+	}
+	opStatus := wo.OperationalStatus
+	if opStatus == "" {
+		opStatus = "DEGRADED"
+	}
+	status := wo.Status
+	if status == "" {
+		if wo.PrimaryAssigneeID != nil {
+			status = "asignada"
+		} else {
+			status = "recibida"
+		}
+	}
+	var id int64
+	err := r.db.QueryRow(`
+		INSERT INTO work_orders (
+			code, asset_id, site, client_name, modality, manufacturer, model, serial_number,
+			origin, source_incident_id, source_file, source_sha256, source_log_ref,
+			title, description, fault_code, priority, operational_status, status,
+			primary_assignee_id, backup_assignee_id, external_assignee_id,
+			next_action, due_at, version, idempotency_key, created_by, created_at, updated_at
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,1,$25,$26,$27,$27)
+		RETURNING id
+	`, code, sqlNullInt64(wo.AssetID), wo.Site, wo.ClientName, wo.Modality, wo.Manufacturer, wo.Model, wo.SerialNumber,
+		origin, wo.SourceIncidentID, wo.SourceFile, wo.SourceSHA256, wo.SourceLogRef,
+		wo.Title, wo.Description, wo.FaultCode, priority, opStatus, status,
+		wo.PrimaryAssigneeID, wo.BackupAssigneeID, wo.ExternalAssigneeID,
+		wo.NextAction, wo.DueAt, sqlNullStr(wo.IdempotencyKey), wo.CreatedBy, now).Scan(&id)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "idempotency_key") && wo.IdempotencyKey != "" {
+			if existing, err2 := r.GetWorkOrderByIdempotencyKey(wo.IdempotencyKey); err2 == nil {
+				return existing, ErrDuplicate
+			}
+		}
+		return nil, err
+	}
+	return r.GetWorkOrderByID(id)
+}
+
+func (r *PostgresFieldServiceRepository) GetWorkOrderByID(id int64) (*models.WorkOrder, error) {
+	return scanWorkOrder(r.db.QueryRow(`SELECT `+workOrderSelectCols+workOrderFromJoins+` WHERE w.id = $1`, id))
+}
+
+func (r *PostgresFieldServiceRepository) GetWorkOrderByIdempotencyKey(key string) (*models.WorkOrder, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return nil, ErrNotFound
+	}
+	return scanWorkOrder(r.db.QueryRow(`SELECT `+workOrderSelectCols+workOrderFromJoins+` WHERE w.idempotency_key = $1`, k))
+}
+
+func (r *PostgresFieldServiceRepository) ListWorkOrders(filter WorkOrderFilter) ([]models.WorkOrder, error) {
+	where := []string{"1=1"}
+	args := []interface{}{}
+	idx := 1
+
+	if filter.RestrictExternalUID != nil {
+		where = append(where, fmt.Sprintf("(w.external_assignee_id = $%d OR w.primary_assignee_id = $%d)", idx, idx))
+		args = append(args, *filter.RestrictExternalUID)
+		idx++
+	}
+	if o := strings.ToLower(strings.TrimSpace(filter.Origin)); o != "" {
+		if o == "telemetry" {
+			where = append(where, "LOWER(w.origin) LIKE 'telemetry%'")
+		} else {
+			where = append(where, fmt.Sprintf("LOWER(w.origin) = $%d", idx))
+			args = append(args, o)
+			idx++
+		}
+	}
+	if p := strings.ToUpper(strings.TrimSpace(filter.Priority)); p != "" {
+		where = append(where, fmt.Sprintf("UPPER(w.priority) = $%d", idx))
+		args = append(args, p)
+		idx++
+	}
+	if s := strings.ToLower(strings.TrimSpace(filter.Status)); s != "" {
+		where = append(where, fmt.Sprintf("LOWER(w.status) = $%d", idx))
+		args = append(args, s)
+		idx++
+	}
+	if m := strings.ToUpper(strings.TrimSpace(filter.Modality)); m != "" {
+		where = append(where, fmt.Sprintf("UPPER(CASE WHEN w.modality <> '' THEN w.modality ELSE COALESCE(a.modality, '') END) = $%d", idx))
+		args = append(args, m)
+		idx++
+	}
+	if filter.AssetID != nil {
+		where = append(where, fmt.Sprintf("w.asset_id = $%d", idx))
+		args = append(args, *filter.AssetID)
+		idx++
+	}
+	if filter.MineUserID != nil {
+		where = append(where, fmt.Sprintf("(w.primary_assignee_id = $%d OR w.backup_assignee_id = $%d OR w.external_assignee_id = $%d)", idx, idx, idx))
+		args = append(args, *filter.MineUserID)
+		idx++
+	}
+	if filter.OnlyCritical {
+		where = append(where, "UPPER(w.priority) = 'P1' AND LOWER(w.status) <> 'cerrada'")
+	}
+	if filter.OnlyOverdue {
+		where = append(where, "LOWER(w.status) <> 'cerrada' AND w.due_at IS NOT NULL AND w.due_at < (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')")
+	}
+	if filter.OnlyPendingConsult {
+		where = append(where, "LOWER(w.status) IN ('en_revision', 'pendiente_decision')")
+	}
+	if q := strings.TrimSpace(filter.Search); q != "" {
+		like := "%" + strings.ToLower(q) + "%"
+		where = append(where, fmt.Sprintf(`(
+			LOWER(w.code) LIKE $%d OR LOWER(w.title) LIKE $%d OR LOWER(w.description) LIKE $%d OR
+			LOWER(w.fault_code) LIKE $%d OR LOWER(w.site) LIKE $%d OR LOWER(w.manufacturer) LIKE $%d OR
+			LOWER(w.model) LIKE $%d OR LOWER(w.serial_number) LIKE $%d OR LOWER(COALESCE(a.asset_code, '')) LIKE $%d
+		)`, idx, idx, idx, idx, idx, idx, idx, idx, idx))
+		args = append(args, like)
+		idx++
+	}
+
+	query := `SELECT ` + workOrderSelectCols + workOrderFromJoins + ` WHERE ` + strings.Join(where, " AND ") + ` ORDER BY w.created_at DESC, w.id DESC`
+	rows, err := r.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []models.WorkOrder{}
+	for rows.Next() {
+		wo, err := scanWorkOrder(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *wo)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpdateWorkOrder(id int64, expectedVersion int, patch *models.WorkOrder) (*models.WorkOrder, error) {
+	existing, err := r.GetWorkOrderByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if expectedVersion > 0 && existing.Version != expectedVersion {
+		return nil, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedVersion, existing.Version)
+	}
+	if strings.TrimSpace(patch.Title) != "" {
+		existing.Title = strings.TrimSpace(patch.Title)
+	}
+	if patch.Description != "" {
+		existing.Description = patch.Description
+	}
+	if patch.FaultCode != "" {
+		existing.FaultCode = patch.FaultCode
+	}
+	if strings.TrimSpace(patch.Priority) != "" {
+		existing.Priority = strings.ToUpper(strings.TrimSpace(patch.Priority))
+	}
+	if strings.TrimSpace(patch.OperationalStatus) != "" {
+		existing.OperationalStatus = strings.ToUpper(strings.TrimSpace(patch.OperationalStatus))
+	}
+	if strings.TrimSpace(patch.Status) != "" {
+		existing.Status = strings.ToLower(strings.TrimSpace(patch.Status))
+		if existing.Status == "cerrada" {
+			now := time.Now().UTC()
+			existing.ClosedAt = &now
+		}
+	}
+	if patch.PrimaryAssigneeID != nil {
+		if *patch.PrimaryAssigneeID <= 0 {
+			existing.PrimaryAssigneeID = nil
+		} else {
+			v := *patch.PrimaryAssigneeID
+			existing.PrimaryAssigneeID = &v
+		}
+	}
+	if patch.BackupAssigneeID != nil {
+		if *patch.BackupAssigneeID <= 0 {
+			existing.BackupAssigneeID = nil
+		} else {
+			v := *patch.BackupAssigneeID
+			existing.BackupAssigneeID = &v
+		}
+	}
+	if patch.ExternalAssigneeID != nil {
+		if *patch.ExternalAssigneeID <= 0 {
+			existing.ExternalAssigneeID = nil
+		} else {
+			v := *patch.ExternalAssigneeID
+			existing.ExternalAssigneeID = &v
+		}
+	}
+	if patch.NextAction != "" {
+		existing.NextAction = patch.NextAction
+	}
+	if patch.DueAt != nil {
+		t := patch.DueAt.UTC()
+		existing.DueAt = &t
+	}
+	now := time.Now().UTC()
+	res, err := r.db.Exec(`
+		UPDATE work_orders
+		SET title = $1, description = $2, fault_code = $3, priority = $4, operational_status = $5,
+		    status = $6, primary_assignee_id = $7, backup_assignee_id = $8, external_assignee_id = $9,
+		    next_action = $10, due_at = $11, closed_at = $12, version = version + 1, updated_at = $13
+		WHERE id = $14 AND version = $15
+	`, existing.Title, existing.Description, existing.FaultCode, existing.Priority, existing.OperationalStatus,
+		existing.Status, existing.PrimaryAssigneeID, existing.BackupAssigneeID, existing.ExternalAssigneeID,
+		existing.NextAction, existing.DueAt, existing.ClosedAt, now, id, existing.Version)
+	if err != nil {
+		return nil, err
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return nil, ErrVersionConflict
+	}
+	return r.GetWorkOrderByID(id)
 }
 
 func (r *PostgresFieldServiceRepository) IsExternalUserAssignedToWorkOrder(workOrderID int64, userID int64) (bool, error) {
 	var assigned bool
 	err := r.db.QueryRow(`
-		SELECT EXISTS(SELECT 1 FROM work_orders WHERE id = $1 AND external_assignee_id = $2)
+		SELECT EXISTS(SELECT 1 FROM work_orders WHERE id = $1 AND (external_assignee_id = $2 OR primary_assignee_id = $2))
 	`, workOrderID, userID).Scan(&assigned)
 	return assigned, err
+}
+
+func scanIntervention(row interface {
+	Scan(dest ...interface{}) error
+}) (*models.Intervention, error) {
+	var iv models.Intervention
+	var nextDue sql.NullTime
+	err := row.Scan(
+		&iv.ID, &iv.WorkOrderID, &iv.WorkOrderCode, &iv.AuthorID, &iv.AuthorName, &iv.AuthorRole,
+		&iv.Type, &iv.Description, &iv.Result, &iv.NextAction, &nextDue, &iv.EvidenceJustification, &iv.CreatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if nextDue.Valid {
+		t := nextDue.Time.UTC()
+		iv.NextDueAt = &t
+	}
+	iv.CreatedAt = iv.CreatedAt.UTC()
+	return &iv, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	var id int64
+	err = tx.QueryRow(`
+		INSERT INTO interventions (work_order_id, author_id, type, description, result, next_action, next_due_at, evidence_justification, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		RETURNING id
+	`, iv.WorkOrderID, iv.AuthorID, iv.Type, iv.Description, iv.Result, iv.NextAction, iv.NextDueAt, iv.EvidenceJustification, now).Scan(&id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	_, err = tx.Exec(`
+		UPDATE work_orders
+		SET next_action = CASE WHEN $1 <> '' THEN $1 ELSE next_action END,
+		    due_at = COALESCE($2, due_at),
+		    status = CASE WHEN $3 <> '' THEN $3 ELSE status END,
+		    version = version + 1,
+		    updated_at = $4
+		WHERE id = $5
+	`, strings.TrimSpace(iv.NextAction), iv.NextDueAt, strings.ToLower(strings.TrimSpace(newTicketStatus)), now, iv.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	createdIv, err := scanIntervention(r.db.QueryRow(`
+		SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
+		       COALESCE(i.evidence_justification, ''), i.created_at
+		FROM interventions i
+		LEFT JOIN work_orders w ON w.id = i.work_order_id
+		LEFT JOIN users u ON u.id = i.author_id
+		WHERE i.id = $1
+	`, id))
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(iv.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return createdIv, updatedWO, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListInterventionsByWorkOrder(workOrderID int64) ([]models.Intervention, error) {
+	rows, err := r.db.Query(`
+		SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
+		       COALESCE(i.evidence_justification, ''), i.created_at
+		FROM interventions i
+		LEFT JOIN work_orders w ON w.id = i.work_order_id
+		LEFT JOIN users u ON u.id = i.author_id
+		WHERE i.work_order_id = $1
+		ORDER BY i.created_at DESC, i.id DESC
+	`, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []models.Intervention{}
+	for rows.Next() {
+		iv, err := scanIntervention(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *iv)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListRecentInterventions(restrictExternalUID *int64, limit int) ([]models.Intervention, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 30
+	}
+	var rows *sql.Rows
+	var err error
+	if restrictExternalUID != nil {
+		rows, err = r.db.Query(`
+			SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+			       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
+			       COALESCE(i.evidence_justification, ''), i.created_at
+			FROM interventions i
+			INNER JOIN work_orders w ON w.id = i.work_order_id
+			LEFT JOIN users u ON u.id = i.author_id
+			WHERE w.external_assignee_id = $1 OR w.primary_assignee_id = $1
+			ORDER BY i.created_at DESC, i.id DESC
+			LIMIT $2
+		`, *restrictExternalUID, limit)
+	} else {
+		rows, err = r.db.Query(`
+			SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+			       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
+			       COALESCE(i.evidence_justification, ''), i.created_at
+			FROM interventions i
+			LEFT JOIN work_orders w ON w.id = i.work_order_id
+			LEFT JOIN users u ON u.id = i.author_id
+			ORDER BY i.created_at DESC, i.id DESC
+			LIMIT $1
+		`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []models.Intervention{}
+	for rows.Next() {
+		iv, err := scanIntervention(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *iv)
+	}
+	return out, nil
 }
 
 func scanAttachment(row interface {
