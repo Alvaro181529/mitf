@@ -43,7 +43,7 @@ export function Sidebar() {
   } = useApp()
   const { user, permissions, hasPermission } = useAuth()
   const canReadTelemetry = hasPermission("telemetry:read")
-  const canManageServers = hasPermission("assets:write") || hasPermission("users:manage")
+  const canManageServers = user?.role === "superadmin" || hasPermission("users:manage")
   const visibleCommonItems = COMMON_NAV_ITEMS.filter(
     (item) => canAccessRoute(item.href, permissions, user?.role).allowed
   )

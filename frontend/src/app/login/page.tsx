@@ -25,7 +25,7 @@ export default function LoginPage() {
       if (next && role !== "externo") {
         return next
       }
-      if (next && role === "externo" && (next.startsWith("/field") || next.startsWith("/assets") || next.startsWith("/access"))) {
+      if (next && role === "externo" && (next.startsWith("/field") || next.startsWith("/assets")) && next !== "/field/new" && next !== "/field/guides") {
         return next
       }
     }

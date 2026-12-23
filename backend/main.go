@@ -159,7 +159,7 @@ func main() {
 	mux.HandleFunc("/api/v1/auth/logout", authHandler.RequireAuth(authHandler.LogoutHandler))
 	mux.HandleFunc("/api/v1/auth/logout-all", authHandler.RequireAuth(authHandler.LogoutAllHandler))
 	mux.HandleFunc("/api/v1/auth/me", authHandler.RequireAuth(authHandler.MeHandler))
-	mux.HandleFunc("/api/v1/auth/rbac-matrix", authHandler.RequireAuth(authHandler.RBACMatrixHandler))
+	mux.HandleFunc("/api/v1/auth/rbac-matrix", authHandler.RequirePermission(models.PermUsersManage, authHandler.RBACMatrixHandler))
 	mux.HandleFunc("/api/v1/users", authHandler.UsersRouter)
 	mux.HandleFunc("/api/v1/users/", authHandler.UsersRouter)
 	mux.HandleFunc("/api/v1/audit-events", authHandler.RequirePermission(models.PermAuditRead, authHandler.AuditEventsHandler))

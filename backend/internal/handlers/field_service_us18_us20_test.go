@@ -35,7 +35,7 @@ func setupFieldServiceTestMux(t *testing.T, maxAttachmentBytes int64) (*http.Ser
 	mux.HandleFunc("/api/v1/auth/logout", authH.RequireAuth(authH.LogoutHandler))
 	mux.HandleFunc("/api/v1/auth/logout-all", authH.RequireAuth(authH.LogoutAllHandler))
 	mux.HandleFunc("/api/v1/auth/me", authH.RequireAuth(authH.MeHandler))
-	mux.HandleFunc("/api/v1/auth/rbac-matrix", authH.RequireAuth(authH.RBACMatrixHandler))
+	mux.HandleFunc("/api/v1/auth/rbac-matrix", authH.RequirePermission(models.PermUsersManage, authH.RBACMatrixHandler))
 	mux.HandleFunc("/api/v1/users", authH.UsersRouter)
 	mux.HandleFunc("/api/v1/users/", authH.UsersRouter)
 	mux.HandleFunc("/api/v1/audit-events", authH.RequirePermission(models.PermAuditRead, authH.AuditEventsHandler))
@@ -119,7 +119,31 @@ func TestUS18_BcryptAuthRevocableSessionsAndSixRoleRBAC(t *testing.T) {
 		t.Errorf("Externo (SERVITRONIC) NO debe tener acceso al inventario de activos ni a todos los adjuntos")
 	}
 
-	// 4. SERVITRONIC (externo) recibe 403 al consultar inventario global de activos
+	// 4. Verificación estricta de acceso a /rbac-matrix y /users (solo superadmin, direccion, desarrollo)
+	for _, tc := range []struct {
+		user       string
+		pass       string
+		expectRBAC int
+	}{
+		{"admin", "MitfMaster2026!", http.StatusOK},
+		{"manuel", "Signa2026!", http.StatusOK},
+		{"alvaro", "Signa2026!", http.StatusOK},
+		{"jhonathan", "Signa2026!", http.StatusForbidden},
+		{"walter", "Signa2026!", http.StatusForbidden},
+		{"daniel", "Signa2026!", http.StatusForbidden},
+		{"servitronic", "Externo2026!", http.StatusForbidden},
+	} {
+		tok, _ := loginTestUser(t, mux, tc.user, tc.pass)
+		reqR := httptest.NewRequest(http.MethodGet, "/api/v1/auth/rbac-matrix", nil)
+		reqR.Header.Set("Authorization", "Bearer "+tok)
+		recR := httptest.NewRecorder()
+		mux.ServeHTTP(recR, reqR)
+		if recR.Code != tc.expectRBAC {
+			t.Errorf("GET /api/v1/auth/rbac-matrix como %s esperaba %d, obtenido %d", tc.user, tc.expectRBAC, recR.Code)
+		}
+	}
+
+	// 5. SERVITRONIC (externo) recibe 403 al consultar inventario global de activos
 	extTok, _ := loginTestUser(t, mux, "servitronic", "Externo2026!")
 	reqExtAssets := httptest.NewRequest(http.MethodGet, "/api/v1/assets", nil)
 	reqExtAssets.Header.Set("Authorization", "Bearer "+extTok)

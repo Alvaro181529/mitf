@@ -23,7 +23,7 @@ export function TopNavbar() {
   } = useApp()
   const { user, isAuthenticated, logout, hasPermission } = useAuth()
   const canReadTelemetry = hasPermission("telemetry:read")
-  const canManageServers = hasPermission("assets:write") || hasPermission("users:manage")
+  const canManageAdmin = user?.role === "superadmin" || hasPermission("users:manage")
 
   const handleLogout = async () => {
     await logout()
@@ -344,40 +344,70 @@ export function TopNavbar() {
 
         {/* Indicador de Servidor Activo (solo internos con telemetry:read) */}
         {canReadTelemetry && (
-        <Link
-          href={canManageServers ? "/servers" : "/"}
-          className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
-          title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label})`}
-        >
-          <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
-          <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
-          <strong className={`${statusStyles.textColor} font-semibold truncate`}>
-            {displayedHost}{displayedPort}
-          </strong>
-          <span className="text-slate-400 hidden xl:inline truncate max-w-[120px]">{displayedName}</span>
-          <span
-            className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
+        canManageAdmin ? (
+          <Link
+            href="/servers"
+            className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
+            title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label}) — Clic para administrar servidores SSH`}
           >
-            {statusStyles.badgeText}
-          </span>
-          <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
-        </Link>
+            <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
+            <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
+            <strong className={`${statusStyles.textColor} font-semibold truncate`}>
+              {displayedHost}{displayedPort}
+            </strong>
+            <span className="text-slate-400 hidden xl:inline truncate max-w-[120px]">{displayedName}</span>
+            <span
+              className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
+            >
+              {statusStyles.badgeText}
+            </span>
+            <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
+          </Link>
+        ) : (
+          <div
+            className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
+            title={`Equipo activo: ${displayedName || currentModalityConfig.name} (${statusStyles.label})`}
+          >
+            <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
+            <strong className={`${statusStyles.textColor} font-semibold truncate`}>
+              {currentConfig?.name || currentModalityConfig.defaultModel}
+            </strong>
+            <span
+              className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
+            >
+              {statusStyles.badgeText}
+            </span>
+          </div>
+        )
         )}
 
         {/* Indicador de Sesión Individual / RBAC (US-18) */}
         {isAuthenticated && user ? (
           <div className="flex items-center gap-1.5 shrink-0">
-            <Link
-              href="/access"
-              className="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 px-2.5 py-1.5 rounded-lg text-slate-200 transition-colors"
-              title={`${user.full_name} (${user.role_label}) — Ver permisos y sesiones`}
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-              <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
-              <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
-                {user.role}
-              </span>
-            </Link>
+            {canManageAdmin ? (
+              <Link
+                href="/access"
+                className="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 px-2.5 py-1.5 rounded-lg text-slate-200 transition-colors"
+                title={`${user.full_name} (${user.role_label}) — Administrar usuarios, RBAC y auditoría`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
+                <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
+                  {user.role}
+                </span>
+              </Link>
+            ) : (
+              <div
+                className="flex items-center gap-1.5 text-xs bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 rounded-lg text-slate-200"
+                title={`${user.full_name} (${user.role_label})`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
+                <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                  {user.role}
+                </span>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => void handleLogout()}

@@ -49,9 +49,17 @@ export function canAccessRoute(
 
   const has = (perm: string) => permissions.includes(perm)
 
-  // Perfil de sesión, matriz RBAC y auditoría (las pestañas internas se filtran por permiso)
+  // Administración de Usuarios, Matriz RBAC y Auditoría: SOLO roles con users:manage (superadmin, direccion, desarrollo)
   if (pathname === "/access" || pathname.startsWith("/access/")) {
-    return { allowed: true }
+    if (has("users:manage")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "users:manage",
+      reason:
+        "La gestión de usuarios, matriz RBAC y auditoría de seguridad está restringida a Super Administrador, Dirección y Desarrollo/TI.",
+    }
   }
 
   // Operación de Campo PWA (US-21 / US-22): Inicio, Tickets, Avances y Guías
@@ -63,6 +71,16 @@ export function canAccessRoute(
       allowed: false,
       requiredPermission: "work_orders:create",
       reason: "Tu rol no tiene autorización para crear nuevas órdenes de trabajo.",
+    }
+  }
+  if (pathname === "/field/advances") {
+    if (has("work_orders:intervene")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "work_orders:intervene",
+      reason: "Tu rol no tiene autorización para registrar avances en órdenes de trabajo.",
     }
   }
   if (pathname === "/field/guides") {
@@ -98,16 +116,29 @@ export function canAccessRoute(
     }
   }
 
-  // Gestión de servidores SSH e infraestructura remota
+  // Gestión de servidores SSH e infraestructura remota: SOLO administración de plataforma (users:manage)
   if (pathname === "/servers" || pathname.startsWith("/servers/")) {
-    if (has("assets:write") || has("users:manage")) {
+    if (has("users:manage")) {
       return { allowed: true }
     }
     return {
       allowed: false,
-      requiredPermission: "assets:write",
+      requiredPermission: "users:manage",
       reason:
-        "La administración de servidores SSH y equipos remotos está restringida a personal técnico interno autorizado.",
+        "La administración de servidores SSH y credenciales remotas está restringida a Super Administrador, Dirección y Desarrollo/TI.",
+    }
+  }
+
+  // Snapshots & sincronización de base de datos: SOLO administración de plataforma (users:manage)
+  if (pathname === "/snapshots" || pathname.startsWith("/snapshots/")) {
+    if (has("users:manage")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "users:manage",
+      reason:
+        "La gestión de snapshots y sincronización de PostgreSQL está restringida a Super Administrador, Dirección y Desarrollo/TI.",
     }
   }
 

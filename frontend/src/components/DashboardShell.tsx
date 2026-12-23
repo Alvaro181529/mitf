@@ -118,12 +118,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
                   <ArrowLeft className="w-4 h-4" />
                   Ir a mi vista autorizada
                 </Link>
-                <Link
-                  href="/access"
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
-                >
-                  Ver mis permisos RBAC
-                </Link>
+                {(user.role === "superadmin" || permissions.includes("users:manage")) && (
+                  <Link
+                    href="/access"
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors"
+                  >
+                    Ver matriz RBAC
+                  </Link>
+                )}
               </div>
             </div>
           )}
