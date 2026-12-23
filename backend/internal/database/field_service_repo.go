@@ -93,8 +93,9 @@ type FieldServiceRepository interface {
 	UpdateWorkOrder(id int64, expectedVersion int, patch *models.WorkOrder) (*models.WorkOrder, error)
 	IsExternalUserAssignedToWorkOrder(workOrderID int64, userID int64) (bool, error)
 
-	// Intervenciones / avances rápidos (US-21, US-22)
-	CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error)
+	// Intervenciones / avances rápidos (US-21, US-22, US-23)
+	CreateIntervention(iv *models.Intervention, newTicketStatus string, attachmentIDs []string) (*models.Intervention, *models.WorkOrder, error)
+	GetInterventionByIdempotencyKey(key string) (*models.Intervention, error)
 	ListInterventionsByWorkOrder(workOrderID int64) ([]models.Intervention, error)
 	ListRecentInterventions(restrictExternalUID *int64, limit int) ([]models.Intervention, error)
 
@@ -933,12 +934,53 @@ func (r *MemoryFieldServiceRepository) IsExternalUserAssignedToWorkOrder(workOrd
 		(wo.PrimaryAssigneeID != nil && *wo.PrimaryAssigneeID == userID), nil
 }
 
-func (r *MemoryFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error) {
+func (r *MemoryFieldServiceRepository) attachInterventionFilesLocked(iv models.Intervention) models.Intervention {
+	atts := make([]models.Attachment, 0)
+	for _, a := range r.attachments {
+		if a.InterventionID != nil && *a.InterventionID == iv.ID {
+			atts = append(atts, *a)
+		}
+	}
+	sort.Slice(atts, func(i, j int) bool { return atts[i].CreatedAt.Before(atts[j].CreatedAt) })
+	iv.Attachments = atts
+	return iv
+}
+
+func (r *MemoryFieldServiceRepository) GetInterventionByIdempotencyKey(key string) (*models.Intervention, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return nil, ErrNotFound
+	}
+	for _, list := range r.interventions {
+		for _, iv := range list {
+			if iv.IdempotencyKey == k {
+				cp := r.attachInterventionFilesLocked(*iv)
+				return &cp, nil
+			}
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *MemoryFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string, attachmentIDs []string) (*models.Intervention, *models.WorkOrder, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	wo, ok := r.workOrders[iv.WorkOrderID]
 	if !ok {
 		return nil, nil, ErrNotFound
+	}
+	if key := strings.TrimSpace(iv.IdempotencyKey); key != "" {
+		for _, list := range r.interventions {
+			for _, existing := range list {
+				if existing.IdempotencyKey == key {
+					retIv := r.attachInterventionFilesLocked(*existing)
+					retWO := r.enrichWorkOrderLocked(wo)
+					return &retIv, &retWO, ErrDuplicate
+				}
+			}
+		}
 	}
 	now := time.Now().UTC()
 	cp := *iv
@@ -951,6 +993,18 @@ func (r *MemoryFieldServiceRepository) CreateIntervention(iv *models.Interventio
 		cp.AuthorRole = string(u.Role)
 	}
 	r.interventions[wo.ID] = append(r.interventions[wo.ID], &cp)
+
+	// Vincular evidencias ya subidas a esta intervención y a su OT
+	ivID := cp.ID
+	woID := wo.ID
+	for _, attID := range attachmentIDs {
+		if a, exists := r.attachments[attID]; exists {
+			a.InterventionID = &ivID
+			if a.WorkOrderID == nil {
+				a.WorkOrderID = &woID
+			}
+		}
+	}
 
 	if strings.TrimSpace(cp.NextAction) != "" {
 		wo.NextAction = strings.TrimSpace(cp.NextAction)
@@ -965,7 +1019,7 @@ func (r *MemoryFieldServiceRepository) CreateIntervention(iv *models.Interventio
 	wo.Version++
 	wo.UpdatedAt = now
 
-	retIv := cp
+	retIv := r.attachInterventionFilesLocked(cp)
 	retWO := r.enrichWorkOrderLocked(wo)
 	return &retIv, &retWO, nil
 }
@@ -976,7 +1030,7 @@ func (r *MemoryFieldServiceRepository) ListInterventionsByWorkOrder(workOrderID 
 	list := r.interventions[workOrderID]
 	out := make([]models.Intervention, 0, len(list))
 	for i := len(list) - 1; i >= 0; i-- {
-		out = append(out, *list[i])
+		out = append(out, r.attachInterventionFilesLocked(*list[i]))
 	}
 	return out, nil
 }
@@ -997,7 +1051,7 @@ func (r *MemoryFieldServiceRepository) ListRecentInterventions(restrictExternalU
 			}
 		}
 		for _, iv := range list {
-			out = append(out, *iv)
+			out = append(out, r.attachInterventionFilesLocked(*iv))
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

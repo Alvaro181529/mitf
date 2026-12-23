@@ -137,6 +137,7 @@ func (h *TicketsHandler) RecentInterventionsHandler(w http.ResponseWriter, r *ht
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}
+	list = filterInterventionAttachmentsForRole(ac.User.Role, list)
 	sendJSON(w, http.StatusOK, map[string]interface{}{
 		"total": len(list),
 		"data":  list,
@@ -495,6 +496,7 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 	if err != nil {
 		interventions = []models.Intervention{}
 	}
+	interventions = filterInterventionAttachmentsForRole(ac.User.Role, interventions)
 	woID := id
 	rawAtts, err := h.repo.ListAttachments(database.AttachmentFilter{WorkOrderID: &woID})
 	if err != nil {
@@ -654,6 +656,7 @@ func (h *TicketsHandler) listInterventions(w http.ResponseWriter, r *http.Reques
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}
+	list = filterInterventionAttachmentsForRole(ac.User.Role, list)
 	sendJSON(w, http.StatusOK, map[string]interface{}{
 		"total": len(list),
 		"data":  list,
@@ -661,13 +664,16 @@ func (h *TicketsHandler) listInterventions(w http.ResponseWriter, r *http.Reques
 }
 
 type createInterventionRequest struct {
-	Type                  string `json:"type"`
-	Description           string `json:"description"`
-	Result                string `json:"result"`
-	NextAction            string `json:"next_action"`
-	NextDueAt             string `json:"next_due_at"`
-	EvidenceJustification string `json:"evidence_justification"`
-	NewStatus             string `json:"new_status"`
+	OperationUUID         string   `json:"operation_uuid"`
+	IdempotencyKey        string   `json:"idempotency_key"`
+	Type                  string   `json:"type"`
+	Description           string   `json:"description"`
+	Result                string   `json:"result"`
+	NextAction            string   `json:"next_action"`
+	NextDueAt             string   `json:"next_due_at"`
+	EvidenceJustification string   `json:"evidence_justification"`
+	AttachmentIDs         []string `json:"attachment_ids"`
+	NewStatus             string   `json:"new_status"`
 }
 
 func (h *TicketsHandler) createIntervention(w http.ResponseWriter, r *http.Request, workOrderID int64) {
@@ -692,6 +698,28 @@ func (h *TicketsHandler) createIntervention(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Idempotencia opcional (evita duplicados ante reintentos desde celular)
+	idempKey := strings.TrimSpace(req.OperationUUID)
+	if idempKey == "" {
+		idempKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	if idempKey == "" {
+		idempKey = strings.TrimSpace(r.Header.Get("X-Idempotency-Key"))
+	}
+	if idempKey != "" {
+		if existing, err := h.repo.GetInterventionByIdempotencyKey(idempKey); err == nil && existing != nil {
+			latestWO, _ := h.repo.GetWorkOrderByID(existing.WorkOrderID)
+			filtered := filterInterventionAttachmentsForRole(ac.User.Role, []models.Intervention{*existing})
+			sendJSON(w, http.StatusOK, map[string]interface{}{
+				"message":           "Operación idempotente: se retorna el avance ya registrado",
+				"idempotent_replay": true,
+				"data":              filtered[0],
+				"work_order":        latestWO,
+			})
+			return
+		}
+	}
+
 	ivType := "observacion"
 	if strings.TrimSpace(req.Type) != "" {
 		norm, ok := models.NormalizeInterventionType(req.Type)
@@ -707,6 +735,46 @@ func (h *TicketsHandler) createIntervention(w http.ResponseWriter, r *http.Reque
 	desc := strings.TrimSpace(req.Description)
 	if desc == "" {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "La descripción del avance es obligatoria"})
+		return
+	}
+
+	// Validar y deduplicar attachment_ids enviados desde la carga previa en bóveda privada (US-20)
+	seenAtt := map[string]bool{}
+	validAttachmentIDs := make([]string, 0, len(req.AttachmentIDs))
+	for _, rawID := range req.AttachmentIDs {
+		aid := strings.TrimSpace(rawID)
+		if aid == "" || seenAtt[aid] {
+			continue
+		}
+		att, err := h.repo.GetAttachmentByID(aid)
+		if err != nil {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"error": "La evidencia adjunta '" + aid + "' no existe en el servidor",
+			})
+			return
+		}
+		if att.WorkOrderID != nil && *att.WorkOrderID != workOrderID {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"error": "La evidencia adjunta '" + aid + "' pertenece a otra orden de trabajo",
+			})
+			return
+		}
+		if ac.User.Role == models.RoleExterno && !att.SharedWithExternal && att.UploadedBy != ac.User.ID {
+			sendJSON(w, http.StatusForbidden, map[string]interface{}{
+				"error": "No tiene autorización sobre la evidencia '" + aid + "'",
+			})
+			return
+		}
+		seenAtt[aid] = true
+		validAttachmentIDs = append(validAttachmentIDs, aid)
+	}
+
+	// Regla US-23: evidencia obligatoria para pruebas, acciones y verificaciones salvo justificación explícita
+	justification := strings.TrimSpace(req.EvidenceJustification)
+	if models.InterventionRequiresEvidence(ivType) && len(validAttachmentIDs) == 0 && len(justification) < 5 {
+		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+			"error": "Los avances de tipo prueba, acción o verificación requieren al menos una evidencia adjunta (foto/log) o una justificación explícita (mín. 5 caracteres)",
+		})
 		return
 	}
 
@@ -743,27 +811,63 @@ func (h *TicketsHandler) createIntervention(w http.ResponseWriter, r *http.Reque
 		Result:                strings.TrimSpace(req.Result),
 		NextAction:            strings.TrimSpace(req.NextAction),
 		NextDueAt:             nextDuePtr,
-		EvidenceJustification: strings.TrimSpace(req.EvidenceJustification),
+		EvidenceJustification: justification,
+		IdempotencyKey:        idempKey,
 	}
 
-	createdIv, updatedWO, err := h.repo.CreateIntervention(iv, nextStatus)
+	createdIv, updatedWO, err := h.repo.CreateIntervention(iv, nextStatus, validAttachmentIDs)
 	if err != nil {
+		if errors.Is(err, database.ErrDuplicate) && createdIv != nil {
+			filtered := filterInterventionAttachmentsForRole(ac.User.Role, []models.Intervention{*createdIv})
+			sendJSON(w, http.StatusOK, map[string]interface{}{
+				"message":           "Operación idempotente: se retorna el avance ya registrado",
+				"idempotent_replay": true,
+				"data":              filtered[0],
+				"work_order":        updatedWO,
+			})
+			return
+		}
 		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
 		return
 	}
 
 	h.auth.recordAudit(r, ac.User, "intervention", strconv.FormatInt(createdIv.ID, 10), "create", map[string]interface{}{
-		"work_order_id":   workOrderID,
-		"work_order_code": wo.Code,
-		"type":            createdIv.Type,
-		"new_status":      updatedWO.Status,
+		"work_order_id":     workOrderID,
+		"work_order_code":   wo.Code,
+		"type":              createdIv.Type,
+		"new_status":        updatedWO.Status,
+		"attachments_count": len(createdIv.Attachments),
+		"has_justification": justification != "",
 	})
 
+	filtered := filterInterventionAttachmentsForRole(ac.User.Role, []models.Intervention{*createdIv})
 	sendJSON(w, http.StatusCreated, map[string]interface{}{
-		"message":    "Avance registrado correctamente",
-		"data":       createdIv,
-		"work_order": updatedWO,
+		"message":           "Avance registrado correctamente",
+		"idempotent_replay": false,
+		"data":              filtered[0],
+		"work_order":        updatedWO,
 	})
+}
+
+func filterInterventionAttachmentsForRole(role models.UserRole, list []models.Intervention) []models.Intervention {
+	if role != models.RoleExterno {
+		return list
+	}
+	out := make([]models.Intervention, len(list))
+	for i, iv := range list {
+		cp := iv
+		if len(iv.Attachments) > 0 {
+			shared := make([]models.Attachment, 0, len(iv.Attachments))
+			for _, a := range iv.Attachments {
+				if a.SharedWithExternal {
+					shared = append(shared, a)
+				}
+			}
+			cp.Attachments = shared
+		}
+		out[i] = cp
+	}
+	return out
 }
 
 func cleanPositivePtr(v *int64) *int64 {

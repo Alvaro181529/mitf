@@ -127,8 +127,10 @@ const FieldServiceMigrationSQL = `
 		next_action TEXT DEFAULT '',
 		next_due_at TIMESTAMP WITH TIME ZONE,
 		evidence_justification TEXT DEFAULT '',
+		idempotency_key VARCHAR(128) UNIQUE,
 		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
 	);
+	ALTER TABLE interventions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(128) UNIQUE;
 	CREATE INDEX IF NOT EXISTS idx_interventions_work_order_id ON interventions(work_order_id);
 	CREATE INDEX IF NOT EXISTS idx_interventions_author_id ON interventions(author_id);
 	CREATE INDEX IF NOT EXISTS idx_interventions_created_at ON interventions(created_at DESC);

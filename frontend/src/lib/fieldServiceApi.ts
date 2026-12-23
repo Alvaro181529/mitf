@@ -435,6 +435,8 @@ export interface InterventionRecord {
   next_action?: string
   next_due_at?: string | null
   evidence_justification?: string
+  idempotency_key?: string
+  attachments?: AttachmentRecord[]
   created_at: string
 }
 
@@ -622,21 +624,31 @@ export async function createIntervention(
   token: string,
   ticketId: number,
   payload: {
+    operation_uuid?: string
     type: InterventionType
     description: string
     result?: string
     next_action?: string
     next_due_at?: string
     evidence_justification?: string
+    attachment_ids?: string[]
     new_status?: string
   }
 ): Promise<{
+  idempotent_replay?: boolean
   data: InterventionRecord
   work_order: WorkOrderRecord
 }> {
+  const headers: Record<string, string> = {
+    ...(authHeaders(token) as Record<string, string>),
+    "Content-Type": "application/json",
+  }
+  if (payload.operation_uuid) {
+    headers["X-Idempotency-Key"] = payload.operation_uuid
+  }
   const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/interventions`, {
     method: "POST",
-    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(payload),
   })
   return parseJsonOrThrow(res)

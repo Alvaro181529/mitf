@@ -834,9 +834,10 @@ func scanIntervention(row interface {
 }) (*models.Intervention, error) {
 	var iv models.Intervention
 	var nextDue sql.NullTime
+	var idemp sql.NullString
 	err := row.Scan(
 		&iv.ID, &iv.WorkOrderID, &iv.WorkOrderCode, &iv.AuthorID, &iv.AuthorName, &iv.AuthorRole,
-		&iv.Type, &iv.Description, &iv.Result, &iv.NextAction, &nextDue, &iv.EvidenceJustification, &iv.CreatedAt,
+		&iv.Type, &iv.Description, &iv.Result, &iv.NextAction, &nextDue, &iv.EvidenceJustification, &idemp, &iv.CreatedAt,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -848,11 +849,53 @@ func scanIntervention(row interface {
 		t := nextDue.Time.UTC()
 		iv.NextDueAt = &t
 	}
+	if idemp.Valid {
+		iv.IdempotencyKey = idemp.String
+	}
 	iv.CreatedAt = iv.CreatedAt.UTC()
 	return &iv, nil
 }
 
-func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string) (*models.Intervention, *models.WorkOrder, error) {
+func (r *PostgresFieldServiceRepository) attachInterventionFiles(iv *models.Intervention) {
+	if iv == nil {
+		return
+	}
+	ivID := iv.ID
+	atts, err := r.ListAttachments(AttachmentFilter{InterventionID: &ivID})
+	if err == nil {
+		iv.Attachments = atts
+	}
+}
+
+func (r *PostgresFieldServiceRepository) GetInterventionByIdempotencyKey(key string) (*models.Intervention, error) {
+	k := strings.TrimSpace(key)
+	if k == "" {
+		return nil, ErrNotFound
+	}
+	iv, err := scanIntervention(r.db.QueryRow(`
+		SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
+		       COALESCE(i.evidence_justification, ''), i.idempotency_key, i.created_at
+		FROM interventions i
+		LEFT JOIN work_orders w ON w.id = i.work_order_id
+		LEFT JOIN users u ON u.id = i.author_id
+		WHERE i.idempotency_key = $1
+	`, k))
+	if err != nil {
+		return nil, err
+	}
+	r.attachInterventionFiles(iv)
+	return iv, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervention, newTicketStatus string, attachmentIDs []string) (*models.Intervention, *models.WorkOrder, error) {
+	if key := strings.TrimSpace(iv.IdempotencyKey); key != "" {
+		if existing, err := r.GetInterventionByIdempotencyKey(key); err == nil {
+			wo, _ := r.GetWorkOrderByID(existing.WorkOrderID)
+			return existing, wo, ErrDuplicate
+		}
+	}
+
 	tx, err := r.db.Begin()
 	if err != nil {
 		return nil, nil, err
@@ -862,12 +905,30 @@ func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervent
 	now := time.Now().UTC()
 	var id int64
 	err = tx.QueryRow(`
-		INSERT INTO interventions (work_order_id, author_id, type, description, result, next_action, next_due_at, evidence_justification, created_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		INSERT INTO interventions (work_order_id, author_id, type, description, result, next_action, next_due_at, evidence_justification, idempotency_key, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
 		RETURNING id
-	`, iv.WorkOrderID, iv.AuthorID, iv.Type, iv.Description, iv.Result, iv.NextAction, iv.NextDueAt, iv.EvidenceJustification, now).Scan(&id)
+	`, iv.WorkOrderID, iv.AuthorID, iv.Type, iv.Description, iv.Result, iv.NextAction, iv.NextDueAt, iv.EvidenceJustification, sqlNullStr(iv.IdempotencyKey), now).Scan(&id)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "idempotency_key") && iv.IdempotencyKey != "" {
+			if existing, err2 := r.GetInterventionByIdempotencyKey(iv.IdempotencyKey); err2 == nil {
+				wo, _ := r.GetWorkOrderByID(existing.WorkOrderID)
+				return existing, wo, ErrDuplicate
+			}
+		}
 		return nil, nil, err
+	}
+
+	for _, attID := range attachmentIDs {
+		_, err = tx.Exec(`
+			UPDATE attachments
+			SET intervention_id = $1,
+			    work_order_id = COALESCE(work_order_id, $2)
+			WHERE id = $3
+		`, id, iv.WorkOrderID, attID)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 
 	_, err = tx.Exec(`
@@ -890,7 +951,7 @@ func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervent
 	createdIv, err := scanIntervention(r.db.QueryRow(`
 		SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
 		       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
-		       COALESCE(i.evidence_justification, ''), i.created_at
+		       COALESCE(i.evidence_justification, ''), i.idempotency_key, i.created_at
 		FROM interventions i
 		LEFT JOIN work_orders w ON w.id = i.work_order_id
 		LEFT JOIN users u ON u.id = i.author_id
@@ -899,6 +960,7 @@ func (r *PostgresFieldServiceRepository) CreateIntervention(iv *models.Intervent
 	if err != nil {
 		return nil, nil, err
 	}
+	r.attachInterventionFiles(createdIv)
 	updatedWO, err := r.GetWorkOrderByID(iv.WorkOrderID)
 	if err != nil {
 		return nil, nil, err
@@ -910,7 +972,7 @@ func (r *PostgresFieldServiceRepository) ListInterventionsByWorkOrder(workOrderI
 	rows, err := r.db.Query(`
 		SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
 		       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
-		       COALESCE(i.evidence_justification, ''), i.created_at
+		       COALESCE(i.evidence_justification, ''), i.idempotency_key, i.created_at
 		FROM interventions i
 		LEFT JOIN work_orders w ON w.id = i.work_order_id
 		LEFT JOIN users u ON u.id = i.author_id
@@ -928,6 +990,7 @@ func (r *PostgresFieldServiceRepository) ListInterventionsByWorkOrder(workOrderI
 		if err != nil {
 			return nil, err
 		}
+		r.attachInterventionFiles(iv)
 		out = append(out, *iv)
 	}
 	return out, nil
@@ -943,7 +1006,7 @@ func (r *PostgresFieldServiceRepository) ListRecentInterventions(restrictExterna
 		rows, err = r.db.Query(`
 			SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
 			       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
-			       COALESCE(i.evidence_justification, ''), i.created_at
+			       COALESCE(i.evidence_justification, ''), i.idempotency_key, i.created_at
 			FROM interventions i
 			INNER JOIN work_orders w ON w.id = i.work_order_id
 			LEFT JOIN users u ON u.id = i.author_id
@@ -955,7 +1018,7 @@ func (r *PostgresFieldServiceRepository) ListRecentInterventions(restrictExterna
 		rows, err = r.db.Query(`
 			SELECT i.id, i.work_order_id, COALESCE(w.code, ''), i.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
 			       i.type, i.description, COALESCE(i.result, ''), COALESCE(i.next_action, ''), i.next_due_at,
-			       COALESCE(i.evidence_justification, ''), i.created_at
+			       COALESCE(i.evidence_justification, ''), i.idempotency_key, i.created_at
 			FROM interventions i
 			LEFT JOIN work_orders w ON w.id = i.work_order_id
 			LEFT JOIN users u ON u.id = i.author_id
@@ -974,6 +1037,7 @@ func (r *PostgresFieldServiceRepository) ListRecentInterventions(restrictExterna
 		if err != nil {
 			return nil, err
 		}
+		r.attachInterventionFiles(iv)
 		out = append(out, *iv)
 	}
 	return out, nil

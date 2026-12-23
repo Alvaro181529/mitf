@@ -7,37 +7,24 @@ import {
   WorkOrderRecord,
   InterventionRecord,
   AttachmentRecord,
-  InterventionType,
   fetchTicketDetail,
-  createIntervention,
-  uploadAttachment,
   downloadAttachmentBlob,
 } from "@/lib/fieldServiceApi"
 import { formatLocalDateTime, formatUTCReference, formatFileSize } from "@/lib/datetime"
+import { InterventionComposer } from "@/components/field/InterventionComposer"
 import {
   ArrowLeft,
   AlertTriangle,
-  CheckCircle2,
   Clock,
   UserCheck,
   Paperclip,
   Download,
-  Camera,
-  Upload,
-  Send,
+  Eye,
   Radio,
   RefreshCw,
   FileText,
   X,
 } from "lucide-react"
-
-const ADVANCE_TYPES: { value: InterventionType; label: string }[] = [
-  { value: "prueba", label: "Prueba" },
-  { value: "observacion", label: "Observación" },
-  { value: "accion", label: "Acción" },
-  { value: "consulta", label: "Consulta" },
-  { value: "conclusion", label: "Conclusión" },
-]
 
 export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const { token, user, hasPermission } = useAuth()
@@ -49,15 +36,19 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
-  // Formulario de avance rápido (<2 min)
-  const [ivType, setIvType] = useState<InterventionType>("prueba")
-  const [description, setDescription] = useState("")
-  const [result, setResult] = useState("")
-  const [nextAction, setNextAction] = useState("")
-  const [justification, setJustification] = useState("")
-  const [file, setFile] = useState<File | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  const [successMsg, setSuccessMsg] = useState<string | null>(null)
+  // Modal de previsualización autenticada de fotos (sin URLs públicas directas)
+  const [previewModal, setPreviewModal] = useState<{
+    name: string
+    sha256: string
+    blobUrl: string
+  } | null>(null)
+
+  const closePreview = () => {
+    if (previewModal?.blobUrl) {
+      URL.revokeObjectURL(previewModal.blobUrl)
+    }
+    setPreviewModal(null)
+  }
 
   const loadDetail = useCallback(async () => {
     if (!token || !ticketId) return
@@ -87,40 +78,6 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
     }
   }, [token, loadDetail])
 
-  const handlePublishAdvance = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!token || !ticket || !description.trim()) return
-    setSubmitting(true)
-    setError(null)
-    setSuccessMsg(null)
-    try {
-      await createIntervention(token, ticket.id, {
-        type: ivType,
-        description: description.trim(),
-        result: result.trim() || undefined,
-        next_action: nextAction.trim() || undefined,
-        evidence_justification: justification.trim() || undefined,
-      })
-      if (file) {
-        await uploadAttachment(token, file, {
-          work_order_id: ticket.id,
-          asset_id: ticket.asset_id || undefined,
-        })
-      }
-      setDescription("")
-      setResult("")
-      setNextAction("")
-      setJustification("")
-      setFile(null)
-      setSuccessMsg("Avance registrado y sincronizado en la línea de tiempo.")
-      await loadDetail()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Error publicando avance")
-    } finally {
-      setSubmitting(false)
-    }
-  }
-
   const handleDownload = async (att: AttachmentRecord) => {
     if (!token) return
     try {
@@ -135,6 +92,21 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
       URL.revokeObjectURL(url)
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo descargar la evidencia")
+    }
+  }
+
+  const handlePreviewImage = async (att: AttachmentRecord) => {
+    if (!token) return
+    try {
+      const { blob } = await downloadAttachmentBlob(token, att.id, true)
+      const blobUrl = URL.createObjectURL(blob)
+      setPreviewModal({
+        name: att.original_name,
+        sha256: att.sha256,
+        blobUrl,
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo previsualizar la imagen")
     }
   }
 
@@ -261,108 +233,18 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           {error}
         </div>
       )}
-      {successMsg && (
-        <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/60 p-3 text-xs text-emerald-200 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
-          <span>{successMsg}</span>
-        </div>
-      )}
 
-      {/* Formulario integrado de Avance Rápido (<2 min) */}
-      {canIntervene && (
-        <form
-          onSubmit={handlePublishAdvance}
-          className="rounded-2xl border border-cyan-900/60 bg-slate-900/80 p-4 sm:p-5 space-y-3"
-        >
-          <h2 className="text-sm font-bold text-slate-100">Registrar Avance Rápido (&lt;2 min)</h2>
-          <div className="flex flex-wrap gap-1.5">
-            {ADVANCE_TYPES.map((t) => (
-              <button
-                key={t.value}
-                type="button"
-                onClick={() => setIvType(t.value)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
-                  ivType === t.value
-                    ? "bg-cyan-600 text-white border-cyan-500"
-                    : "bg-slate-950/70 text-slate-400 border-slate-800 hover:text-slate-200"
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          <textarea
-            rows={2}
-            required
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Describe la prueba, observación, acción o consulta realizada..."
-            className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-          />
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input
-              type="text"
-              value={result}
-              onChange={(e) => setResult(e.target.value)}
-              placeholder="Resultado obtenido (opcional)"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-            />
-            <input
-              type="text"
-              value={nextAction}
-              onChange={(e) => setNextAction(e.target.value)}
-              placeholder="Próxima acción (actualiza la OT)"
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer">
-              <Camera className="w-4 h-4 text-cyan-400" /> Foto
-              <input
-                type="file"
-                accept="image/*"
-                capture="environment"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
-            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-semibold text-slate-200 cursor-pointer">
-              <Upload className="w-4 h-4 text-emerald-400" /> Log / Archivo
-              <input
-                type="file"
-                onChange={(e) => setFile(e.target.files?.[0] || null)}
-                className="hidden"
-              />
-            </label>
-            {file ? (
-              <span className="inline-flex items-center gap-1 text-xs bg-cyan-950/70 text-cyan-200 border border-cyan-800/60 px-2.5 py-1.5 rounded-lg">
-                <Paperclip className="w-3.5 h-3.5" /> {file.name}
-                <button type="button" onClick={() => setFile(null)} className="ml-1 hover:text-rose-300">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </span>
-            ) : (
-              <input
-                type="text"
-                value={justification}
-                onChange={(e) => setJustification(e.target.value)}
-                placeholder="Justificación si no adjunta evidencia (opcional)"
-                className="flex-1 min-w-[180px] rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-300 focus:outline-none focus:border-cyan-500"
-              />
-            )}
-            <button
-              type="submit"
-              disabled={submitting}
-              className="ml-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-xs sm:text-sm font-bold disabled:opacity-50"
-            >
-              <Send className="w-4 h-4" />
-              {submitting ? "Publicando..." : "Publicar Avance"}
-            </button>
-          </div>
-        </form>
+      {/* Compositor US-23: Cámara/Galería/Logs + Previsualización + Progreso + Reintento */}
+      {canIntervene && token && (
+        <InterventionComposer
+          token={token}
+          ticketId={ticket.id}
+          assetId={ticket.asset_id}
+          ticketCode={ticket.code}
+          onPublished={async () => {
+            await loadDetail()
+          }}
+        />
       )}
 
       {/* Evidencias privadas vinculadas + Línea de tiempo */}
@@ -370,7 +252,7 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
         {/* Línea de tiempo (2 cols) */}
         <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-3">
           <h3 className="text-sm font-bold text-slate-100">
-            Línea de Tiempo e Intervenciones ({interventions.length})
+            Bitácora e Intervenciones ({interventions.length})
           </h3>
           {interventions.length === 0 ? (
             <p className="text-xs text-slate-500 py-4 text-center">
@@ -379,32 +261,91 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           ) : (
             <div className="space-y-3">
               {interventions.map((iv) => (
-                <div key={iv.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-1.5">
+                <div key={iv.id} className="rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2">
                       <span className="uppercase font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
                         {iv.type}
                       </span>
                       <strong className="text-slate-200">{iv.author_name || `Usuario #${iv.author_id}`}</strong>
+                      {iv.author_role && (
+                        <span className="text-[10px] font-mono text-slate-500">({iv.author_role})</span>
+                      )}
                     </div>
                     <span className="font-mono text-[11px] text-slate-400" title={formatUTCReference(iv.created_at)}>
                       {formatLocalDateTime(iv.created_at)}
                     </span>
                   </div>
-                  <p className="text-sm text-slate-200">{iv.description}</p>
+
+                  <p className="text-sm text-slate-200 whitespace-pre-wrap">{iv.description}</p>
+
                   {iv.result && (
                     <p className="text-xs text-slate-300">
                       <strong className="text-slate-400">Resultado:</strong> {iv.result}
                     </p>
                   )}
-                  {iv.next_action && (
-                    <p className="text-xs text-emerald-300">
-                      <strong>Próxima acción:</strong> {iv.next_action}
-                    </p>
+
+                  {(iv.next_action || iv.next_due_at) && (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs bg-emerald-950/25 border border-emerald-900/40 rounded-lg px-2.5 py-1.5">
+                      {iv.next_action && (
+                        <span className="text-emerald-300">
+                          <strong>Próxima acción:</strong> {iv.next_action}
+                        </span>
+                      )}
+                      {iv.next_due_at && (
+                        <span
+                          className="font-mono text-[11px] text-amber-300"
+                          title={formatUTCReference(iv.next_due_at)}
+                        >
+                          Plazo: {formatLocalDateTime(iv.next_due_at)}
+                        </span>
+                      )}
+                    </div>
                   )}
+
+                  {iv.attachments && iv.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {iv.attachments.map((att) => {
+                        const isImg = att.mime_type.startsWith("image/")
+                        return (
+                          <div
+                            key={att.id}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <Paperclip className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                            <span className="text-slate-200 max-w-[170px] truncate" title={att.original_name}>
+                              {att.original_name}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-500">
+                              {formatFileSize(att.size_bytes)}
+                            </span>
+                            {isImg && (
+                              <button
+                                type="button"
+                                onClick={() => void handlePreviewImage(att)}
+                                className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300"
+                                title="Ver fotografía autenticada"
+                              >
+                                <Eye className="w-3 h-3" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void handleDownload(att)}
+                              className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-emerald-300"
+                              title={`Descargar (SHA-256: ${att.sha256})`}
+                            >
+                              <Download className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
                   {iv.evidence_justification && (
-                    <p className="text-[11px] text-amber-300/90 italic">
-                      Sin evidencia: {iv.evidence_justification}
+                    <p className="text-[11px] text-amber-300/90 bg-amber-950/25 border border-amber-900/40 rounded-lg px-2.5 py-1.5">
+                      <strong>Justificación sin evidencia:</strong> {iv.evidence_justification}
                     </p>
                   )}
                 </div>
@@ -413,43 +354,95 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           )}
         </div>
 
-        {/* Evidencias privadas (1 col) */}
+        {/* Evidencias privadas de toda la OT (1 col) */}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-3">
           <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-            <Paperclip className="w-4 h-4 text-cyan-400" /> Evidencias ({attachments.length})
+            <Paperclip className="w-4 h-4 text-cyan-400" /> Evidencias de la OT ({attachments.length})
           </h3>
           {attachments.length === 0 ? (
             <p className="text-xs text-slate-500 py-4 text-center">Sin archivos adjuntos.</p>
           ) : (
             <div className="space-y-2">
-              {attachments.map((att) => (
-                <div
-                  key={att.id}
-                  className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200 truncate">
-                      <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                      <span className="truncate">{att.original_name}</span>
-                    </div>
-                    <p className="text-[10px] font-mono text-slate-400 mt-0.5">
-                      {formatFileSize(att.size_bytes)} · SHA {att.sha256.slice(0, 10)}…
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleDownload(att)}
-                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 shrink-0"
-                    title="Descargar evidencia autenticada"
+              {attachments.map((att) => {
+                const isImg = att.mime_type.startsWith("image/")
+                return (
+                  <div
+                    key={att.id}
+                    className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 flex items-center justify-between gap-2"
                   >
-                    <Download className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-200 truncate">
+                        <FileText className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="truncate">{att.original_name}</span>
+                      </div>
+                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        {formatFileSize(att.size_bytes)} · SHA {att.sha256.slice(0, 10)}…
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isImg && (
+                        <button
+                          type="button"
+                          onClick={() => void handlePreviewImage(att)}
+                          className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300"
+                          title="Previsualizar imagen"
+                        >
+                          <Eye className="w-4 h-4" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleDownload(att)}
+                        className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300"
+                        title="Descargar evidencia autenticada"
+                      >
+                        <Download className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
         </div>
       </div>
+
+      {/* Lightbox de previsualización autenticada */}
+      {previewModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={closePreview}
+        >
+          <div
+            className="max-w-3xl w-full rounded-2xl border border-slate-700 bg-slate-950 p-4 space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-100 truncate">{previewModal.name}</p>
+                <p className="text-[11px] font-mono text-slate-400 truncate">
+                  SHA-256: {previewModal.sha256}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closePreview}
+                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-2 flex items-center justify-center max-h-[70vh] overflow-auto">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={previewModal.blobUrl}
+                alt={previewModal.name}
+                className="max-h-[65vh] w-auto object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -395,19 +395,21 @@ type WorkOrder struct {
 }
 
 type Intervention struct {
-	ID                    int64      `json:"id"`
-	WorkOrderID           int64      `json:"work_order_id"`
-	WorkOrderCode         string     `json:"work_order_code,omitempty"`
-	AuthorID              int64      `json:"author_id"`
-	AuthorName            string     `json:"author_name,omitempty"`
-	AuthorRole            string     `json:"author_role,omitempty"`
-	Type                  string     `json:"type"` // prueba, observacion, accion, consulta, conclusion, verificacion
-	Description           string     `json:"description"`
-	Result                string     `json:"result,omitempty"`
-	NextAction            string     `json:"next_action,omitempty"`
-	NextDueAt             *time.Time `json:"next_due_at,omitempty"`
-	EvidenceJustification string     `json:"evidence_justification,omitempty"`
-	CreatedAt             time.Time  `json:"created_at"`
+	ID                    int64        `json:"id"`
+	WorkOrderID           int64        `json:"work_order_id"`
+	WorkOrderCode         string       `json:"work_order_code,omitempty"`
+	AuthorID              int64        `json:"author_id"`
+	AuthorName            string       `json:"author_name,omitempty"`
+	AuthorRole            string       `json:"author_role,omitempty"`
+	Type                  string       `json:"type"` // prueba, observacion, accion, consulta, conclusion, verificacion
+	Description           string       `json:"description"`
+	Result                string       `json:"result,omitempty"`
+	NextAction            string       `json:"next_action,omitempty"`
+	NextDueAt             *time.Time   `json:"next_due_at,omitempty"`
+	EvidenceJustification string       `json:"evidence_justification,omitempty"`
+	IdempotencyKey        string       `json:"idempotency_key,omitempty"`
+	Attachments           []Attachment `json:"attachments,omitempty"`
+	CreatedAt             time.Time    `json:"created_at"`
 }
 
 // WorkOrderSummary agrega indicadores operativos para la pantalla Inicio móvil (US-21).
@@ -479,6 +481,18 @@ func NormalizeInterventionType(raw string) (string, bool) {
 		return strings.ToLower(strings.TrimSpace(raw)), true
 	default:
 		return "", false
+	}
+}
+
+// InterventionRequiresEvidence implementa la regla SIGNA (US-23):
+// pruebas, acciones y verificaciones requieren al menos una evidencia adjunta o justificación explícita;
+// consultas, observaciones y conclusiones no se bloquean por falta de archivo.
+func InterventionRequiresEvidence(ivType string) bool {
+	switch strings.ToLower(strings.TrimSpace(ivType)) {
+	case "prueba", "accion", "verificacion":
+		return true
+	default:
+		return false
 	}
 }
 

@@ -92,8 +92,8 @@ export function NewTicketForm() {
   const [backupAssigneeId, setBackupAssigneeId] = useState<string>("")
   const [nextAction, setNextAction] = useState("")
 
-  // Evidencias (foto directa de cámara o archivo de log)
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([])
+  // Evidencias (foto directa de cámara o archivo de log con previsualización)
+  const [selectedFiles, setSelectedFiles] = useState<{ file: File; previewUrl: string | null }[]>([])
   const [uploadProgress, setUploadProgress] = useState<number>(0)
 
   const [submitting, setSubmitting] = useState(false)
@@ -170,13 +170,25 @@ export function NewTicketForm() {
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : []
     if (files.length > 0) {
-      setSelectedFiles((prev) => [...prev, ...files])
+      setSelectedFiles((prev) => [
+        ...prev,
+        ...files.map((f) => ({
+          file: f,
+          previewUrl: f.type.startsWith("image/") ? URL.createObjectURL(f) : null,
+        })),
+      ])
     }
     e.target.value = ""
   }
 
   const removeFile = (idx: number) => {
-    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+    setSelectedFiles((prev) => {
+      const target = prev[idx]
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl)
+      }
+      return prev.filter((_, i) => i !== idx)
+    })
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -222,7 +234,7 @@ export function NewTicketForm() {
       // Subir fotos/logs adjuntos en bóveda privada (US-20) asociados a la nueva OT
       if (selectedFiles.length > 0) {
         for (let i = 0; i < selectedFiles.length; i++) {
-          const f = selectedFiles[i]
+          const f = selectedFiles[i].file
           await uploadAttachment(token, f, {
             work_order_id: res.data.id,
             asset_id: res.data.asset_id || undefined,
@@ -544,17 +556,27 @@ export function NewTicketForm() {
             </label>
           </div>
           {selectedFiles.length > 0 && (
-            <div className="space-y-1.5">
-              {selectedFiles.map((f, idx) => (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {selectedFiles.map((item, idx) => (
                 <div
-                  key={`${f.name}-${idx}`}
-                  className="flex items-center justify-between text-xs bg-slate-950/80 border border-slate-800 rounded-lg px-3 py-2"
+                  key={`${item.file.name}-${idx}`}
+                  className="flex items-center justify-between gap-2 text-xs bg-slate-950/80 border border-slate-800 rounded-xl p-2"
                 >
-                  <span className="truncate text-slate-200">{f.name}</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {item.previewUrl && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={item.previewUrl}
+                        alt={item.file.name}
+                        className="w-10 h-10 rounded-lg object-cover border border-slate-700 shrink-0"
+                      />
+                    )}
+                    <span className="truncate text-slate-200">{item.file.name}</span>
+                  </div>
                   <button
                     type="button"
                     onClick={() => removeFile(idx)}
-                    className="text-slate-400 hover:text-rose-400 ml-2"
+                    className="text-slate-400 hover:text-rose-400 ml-1 shrink-0"
                     title="Quitar archivo"
                   >
                     <X className="w-4 h-4" />
