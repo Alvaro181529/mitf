@@ -242,3 +242,196 @@ func TestUS23_EvidenceRequiredOrJustificationAttachmentLinkingAndAC01AC02(t *tes
 		}
 	}
 }
+
+// TestManualTicketsAnyEquipmentAllActorsEndToEnd verifica que CUALQUIER actor interno pueda abrir
+// un ticket manual de falla para CUALQUIER equipo biomédico (incluso no catalogado) y darle seguimiento
+// colaborativo completo hasta el cierre, manteniendo bloqueado al rol externo (SERVITRONIC).
+func TestManualTicketsAnyEquipmentAllActorsEndToEnd(t *testing.T) {
+	mux, repo := setupTicketsTestMux(t)
+
+	actors := []struct {
+		user         string
+		pass         string
+		client       string
+		site         string
+		modality     string
+		manufacturer string
+		model        string
+		serial       string
+		title        string
+		priority     string
+	}{
+		{"admin", "MitfMaster2026!", "Hospital Central", "Sala CT 3", "CT", "Philips", "Ingenuity Core 128", "PH-CT-901", "Fallo en refrigeración de tubo RX", "P1"},
+		{"manuel", "Signa2026!", "Clínica del Sur", "Sala MRI B", "MRI", "Siemens Healthineers", "Magnetom Altea 1.5T", "SI-MR-402", "Alarma en compresor criogénico", "P1"},
+		{"jhonathan", "Signa2026!", "Centro Diagnóstico Norte", "Sala RX 1", "XR", "GE Healthcare", "Optima XR240", "GE-XR-115", "Detector inalámbrico pierde enlace", "P2"},
+		{"walter", "Signa2026!", "Clínica Los Ángeles", "Box Eco 4", "US", "Mindray", "Resona I9", "MR-US-774", "Transductor convexo con líneas muertas", "P3"},
+		{"daniel", "Signa2026!", "Instituto Oncológico", "Sala Mamografía", "MAMMO", "Hologic", "Selenia Dimensions", "HO-MA-210", "Error en compresión motorizada", "P2"},
+		{"alvaro", "Signa2026!", "Hospital Metropolitano", "Quirófano 2", "ARCO_C", "Ziehm Imaging", "Vision RFD 3D", "ZI-AC-519", "Monitor secundario sin señal DVI", "P4"},
+	}
+
+	jhonUser, _ := repo.GetUserByIdentifier("jhonathan")
+	walterUser, _ := repo.GetUserByIdentifier("walter")
+	var firstTicketID int64
+
+	// 1. Cada actor interno crea un ticket manual para un equipo distinto SIN asset_id preexistente
+	tokens := map[string]string{}
+	for idx, a := range actors {
+		tok, _ := loginTestUser(t, mux, a.user, a.pass)
+		tokens[a.user] = tok
+		payload, _ := json.Marshal(map[string]interface{}{
+			"operation_uuid":      "multi-actor-uuid-" + strconv.Itoa(idx+1),
+			"client_name":         a.client,
+			"site":                a.site,
+			"modality":            a.modality,
+			"manufacturer":        a.manufacturer,
+			"model":               a.model,
+			"serial_number":       a.serial,
+			"title":               a.title,
+			"description":         "Reporte manual de falla abierto por " + a.user,
+			"priority":            a.priority,
+			"primary_assignee_id": jhonUser.ID,
+			"backup_assignee_id":  walterUser.ID,
+			"next_action":         "Diagnóstico inicial en sitio",
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/tickets", bytes.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("actor %s creando ticket manual esperaba 201, obtenido %d: %s", a.user, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Data models.WorkOrder `json:"data"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+		if resp.Data.Manufacturer != a.manufacturer || resp.Data.Model != a.model || resp.Data.ClientName != a.client {
+			t.Errorf("actor %s: datos del equipo no persistieron correctamente: %+v", a.user, resp.Data)
+		}
+		if idx == 2 { // Ticket creado por Jhonathan
+			firstTicketID = resp.Data.ID
+		}
+	}
+
+	// 2. SERVITRONIC (externo) NO puede abrir tickets internos -> 403
+	extTok, _ := loginTestUser(t, mux, "servitronic", "Externo2026!")
+	reqExtCreate := httptest.NewRequest(http.MethodPost, "/api/v1/tickets", strings.NewReader(`{
+		"operation_uuid":"ext-deny-001","site":"Sede X","model":"Equipo Y","title":"Intento externo","priority":"P3"
+	}`))
+	reqExtCreate.Header.Set("Authorization", "Bearer "+extTok)
+	reqExtCreate.Header.Set("Content-Type", "application/json")
+	recExtCreate := httptest.NewRecorder()
+	mux.ServeHTTP(recExtCreate, reqExtCreate)
+	if recExtCreate.Code != http.StatusForbidden {
+		t.Fatalf("externo creando ticket esperaba 403, obtenido %d", recExtCreate.Code)
+	}
+
+	// 3. Seguimiento colaborativo multi-actor sobre el ticket de Jhonathan hasta el cierre
+	tidStr := strconv.FormatInt(firstTicketID, 10)
+
+	// Walter publica prueba con log
+	logBuf, logCT := buildMultipartUpload(t, "detector_wifi.log", []byte("RX Detector link drop RSSI=-91dBm\n"), map[string]string{
+		"work_order_id": tidStr,
+	})
+	reqUp := httptest.NewRequest(http.MethodPost, "/api/v1/attachments", logBuf)
+	reqUp.Header.Set("Authorization", "Bearer "+tokens["walter"])
+	reqUp.Header.Set("Content-Type", logCT)
+	recUp := httptest.NewRecorder()
+	mux.ServeHTTP(recUp, reqUp)
+	if recUp.Code != http.StatusCreated {
+		t.Fatalf("Walter subiendo log sin asset_id esperaba 201, obtenido %d: %s", recUp.Code, recUp.Body.String())
+	}
+	var upResp struct {
+		Data models.Attachment `json:"data"`
+	}
+	_ = json.Unmarshal(recUp.Body.Bytes(), &upResp)
+
+	ivWalter, _ := json.Marshal(map[string]interface{}{
+		"operation_uuid": "multi-iv-walter-1",
+		"type":           "prueba",
+		"description":    "Medición de señal RF en sala RX 1.",
+		"result":         "Caída de señal a -91 dBm por antena floja",
+		"next_action":    "Daniel confirma procedimiento de re-enlace",
+		"attachment_ids": []string{upResp.Data.ID},
+	})
+	reqIvW := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/interventions", bytes.NewReader(ivWalter))
+	reqIvW.Header.Set("Authorization", "Bearer "+tokens["walter"])
+	reqIvW.Header.Set("Content-Type", "application/json")
+	recIvW := httptest.NewRecorder()
+	mux.ServeHTTP(recIvW, reqIvW)
+	if recIvW.Code != http.StatusCreated {
+		t.Fatalf("Walter publicando prueba esperaba 201, obtenido %d: %s", recIvW.Code, recIvW.Body.String())
+	}
+
+	// Daniel (Nivel 2) emite recomendación técnica (consulta -> en_revision)
+	reqIvD := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/interventions", strings.NewReader(`{
+		"operation_uuid":"multi-iv-daniel-2",
+		"type":"consulta",
+		"description":"Recomiendo ajustar conector SMA del punto de acceso y recalibrar detector.",
+		"next_action":"Manuel autoriza intervención y Jhonathan ejecuta"
+	}`))
+	reqIvD.Header.Set("Authorization", "Bearer "+tokens["daniel"])
+	reqIvD.Header.Set("Content-Type", "application/json")
+	recIvD := httptest.NewRecorder()
+	mux.ServeHTTP(recIvD, reqIvD)
+	if recIvD.Code != http.StatusCreated {
+		t.Fatalf("Daniel emitiendo recomendación esperaba 201, obtenido %d", recIvD.Code)
+	}
+
+	// Manuel (Dirección) actualiza estado a en_ejecucion (versión actual = 3)
+	reqPatchM := httptest.NewRequest(http.MethodPatch, "/api/v1/tickets/"+tidStr, strings.NewReader(`{
+		"version": 3,
+		"status": "en_ejecucion"
+	}`))
+	reqPatchM.Header.Set("Authorization", "Bearer "+tokens["manuel"])
+	reqPatchM.Header.Set("Content-Type", "application/json")
+	recPatchM := httptest.NewRecorder()
+	mux.ServeHTTP(recPatchM, reqPatchM)
+	if recPatchM.Code != http.StatusOK {
+		t.Fatalf("Manuel pasando OT a en_ejecucion esperaba 200, obtenido %d: %s", recPatchM.Code, recPatchM.Body.String())
+	}
+
+	// Jhonathan ejecuta acción con justificación y cierra a verificación -> cerrada
+	reqIvJ := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/interventions", strings.NewReader(`{
+		"operation_uuid":"multi-iv-jhon-3",
+		"type":"accion",
+		"description":"Se reajustó conector SMA y se completó prueba con 10 disparos sin pérdida.",
+		"result":"Enlace estable a -52 dBm",
+		"evidence_justification":"Validado con monitor de consola junto al tecnólogo",
+		"new_status":"cerrada"
+	}`))
+	reqIvJ.Header.Set("Authorization", "Bearer "+tokens["jhonathan"])
+	reqIvJ.Header.Set("Content-Type", "application/json")
+	recIvJ := httptest.NewRecorder()
+	mux.ServeHTTP(recIvJ, reqIvJ)
+	if recIvJ.Code != http.StatusCreated {
+		t.Fatalf("Jhonathan cerrando OT esperaba 201, obtenido %d: %s", recIvJ.Code, recIvJ.Body.String())
+	}
+
+	// Verificar historial completo visible desde el Super Admin (6 tickets totales + 3 avances multi-actor + estado cerrada)
+	reqAll := httptest.NewRequest(http.MethodGet, "/api/v1/tickets", nil)
+	reqAll.Header.Set("Authorization", "Bearer "+tokens["admin"])
+	recAll := httptest.NewRecorder()
+	mux.ServeHTTP(recAll, reqAll)
+	var allResp struct {
+		Total int `json:"total"`
+	}
+	_ = json.Unmarshal(recAll.Body.Bytes(), &allResp)
+	if allResp.Total != 6 {
+		t.Fatalf("esperados 6 tickets manuales de los 6 actores internos, obtenido %d", allResp.Total)
+	}
+
+	reqDet := httptest.NewRequest(http.MethodGet, "/api/v1/tickets/"+tidStr, nil)
+	reqDet.Header.Set("Authorization", "Bearer "+tokens["admin"])
+	recDet := httptest.NewRecorder()
+	mux.ServeHTTP(recDet, reqDet)
+	var detResp struct {
+		Data          models.WorkOrder      `json:"data"`
+		Interventions []models.Intervention `json:"interventions"`
+		Attachments   []models.Attachment   `json:"attachments"`
+	}
+	_ = json.Unmarshal(recDet.Body.Bytes(), &detResp)
+	if detResp.Data.Status != "cerrada" || len(detResp.Interventions) != 3 || len(detResp.Attachments) != 1 {
+		t.Fatalf("estado final inesperado: status=%s ivs=%d atts=%d", detResp.Data.Status, len(detResp.Interventions), len(detResp.Attachments))
+	}
+}

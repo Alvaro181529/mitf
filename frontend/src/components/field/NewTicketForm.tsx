@@ -370,36 +370,52 @@ export function NewTicketForm() {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Sitio / Hospital *</label>
+              <label className="block text-xs text-slate-400 mb-1">Cliente / Institución *</label>
+              <input
+                type="text"
+                required={!assetId}
+                value={clientName}
+                onChange={(e) => setClientName(e.target.value)}
+                placeholder="Ej. Clínica Los Ángeles / SIGNA Diagnóstico"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Sitio / Sede / Sala *</label>
               <input
                 type="text"
                 required={!assetId}
                 value={site}
                 onChange={(e) => setSite(e.target.value)}
-                placeholder="Ej. Sede Central SIGNA"
+                placeholder="Ej. Sede Central · Sala 2"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Modalidad</label>
+              <label className="block text-xs text-slate-400 mb-1">Tipo / Modalidad de Equipo</label>
               <select
                 value={modality}
                 onChange={(e) => setModality(e.target.value)}
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               >
                 <option value="CT">Tomógrafo (CT)</option>
-                <option value="MRI">Resonador (MRI)</option>
-                <option value="XR">Rayos X (XR)</option>
-                <option value="ANGIO">Angiógrafo (ANGIO)</option>
+                <option value="MRI">Resonador Magnético (MRI)</option>
+                <option value="XR">Rayos X Digital (XR)</option>
+                <option value="ANGIO">Angiógrafo / Hemodinamia (ANGIO)</option>
+                <option value="US">Ecógrafo / Ultrasonido (US)</option>
+                <option value="MAMMO">Mamógrafo (MAMMO)</option>
+                <option value="ARCO_C">Arco en C (ARCO_C)</option>
+                <option value="OTRO">Otro Equipo Biomédico</option>
               </select>
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Fabricante</label>
+              <label className="block text-xs text-slate-400 mb-1">Fabricante *</label>
               <input
                 type="text"
+                required={!assetId}
                 value={manufacturer}
                 onChange={(e) => setManufacturer(e.target.value)}
-                placeholder="GE Healthcare / Philips"
+                placeholder="GE Healthcare / Philips / Siemens / Mindray..."
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
@@ -410,12 +426,12 @@ export function NewTicketForm() {
                 required={!assetId}
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
-                placeholder="Ej. Revolution EVO / Signa 1.5T"
+                placeholder="Ej. Ingenuity 128 / Magnetom / Optima XR"
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
-            <div className="sm:col-span-2">
-              <label className="block text-xs text-slate-400 mb-1">Serie (si disponible)</label>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Número de Serie (si disponible)</label>
               <input
                 type="text"
                 value={serialNumber}

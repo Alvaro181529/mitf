@@ -154,6 +154,7 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 		PermAssetsRead:             true,
 		PermWorkOrdersReadAll:      true,
 		PermWorkOrdersReadAssigned: true,
+		PermWorkOrdersCreate:       true,
 		PermWorkOrdersIntervene:    true,
 		PermDecisionsPropose:       true, // Emite recomendaciones, NO autoriza gastos por defecto
 		PermAttachmentsUpload:      true,
@@ -169,6 +170,8 @@ var rolePermissionSets = map[UserRole]map[Permission]bool{
 		PermAssetsWrite:            true,
 		PermWorkOrdersReadAll:      true,
 		PermWorkOrdersReadAssigned: true,
+		PermWorkOrdersCreate:       true,
+		PermWorkOrdersIntervene:    true,
 		PermAttachmentsUpload:      true,
 		PermAttachmentsReadAll:     true,
 		PermGuidesRead:             true,
