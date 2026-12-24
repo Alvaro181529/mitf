@@ -596,6 +596,8 @@ export async function fetchTicketDetail(
   has_verification?: boolean
   assignments?: WorkOrderAssignmentRecord[]
   pending_handoff?: WorkOrderAssignmentRecord | null
+  escalations?: WorkOrderEscalationRecord[]
+  sla_status?: TicketSLAStatus
 }> {
   const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
     cache: "no-store",
@@ -736,6 +738,213 @@ export async function fetchRecentInterventions(
   limit = 30
 ): Promise<{ total: number; data: InterventionRecord[] }> {
   const res = await fetch(`${BASE_URL}/api/v1/interventions/recent?limit=${limit}`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-26: Escalamiento Técnico (Daniel / SERVITRONIC) y Temporizadores P1–P4 ----------
+
+export interface EscalationPolicyRecord {
+  priority: WorkOrderPriority | string
+  response_minutes: number
+  escalation_minutes: number
+  auto_escalate_ge_philips: boolean
+  updated_at: string
+}
+
+export interface WorkOrderEscalationRecord {
+  id: number
+  work_order_id: number
+  work_order_code?: string
+  work_order_title?: string
+  work_order_priority?: string
+  level: "nivel2" | "externo" | string
+  trigger_type: "manual" | "auto_no_progress" | "auto_response_sla" | string
+  target_user_id: number
+  target_user_name?: string
+  target_user_role?: string
+  requested_by: number
+  requested_by_name?: string
+  reason: string
+  previous_tests_summary?: string
+  question?: string
+  shared_attachment_ids?: string[]
+  status: "open" | "acknowledged" | "responded" | "suspended" | "closed" | string
+  response_text?: string
+  responded_by?: number | null
+  responded_by_name?: string
+  responded_at?: string | null
+  acknowledged_at?: string | null
+  suspension_reason?: string
+  alert_dedup_key?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TicketSLAStatus {
+  priority: string
+  response_target_minutes: number
+  escalation_target_minutes: number
+  minutes_since_created: number
+  minutes_since_last_activity: number
+  response_breached: boolean
+  escalation_breached: boolean
+  timer_suspended: boolean
+  suspension_reason?: string
+}
+
+export interface EscalationAlertRecord {
+  id: number
+  work_order_id: number
+  work_order_code?: string
+  alert_type: string
+  dedup_key: string
+  target_user_id?: number | null
+  message: string
+  created_at: string
+}
+
+export interface EvaluateTimersResultRecord {
+  evaluated_at: string
+  open_tickets_checked: number
+  alerts_created: number
+  alerts_skipped_dedup: number
+  escalations_created: number
+  new_alerts: EscalationAlertRecord[]
+  new_escalations: WorkOrderEscalationRecord[]
+}
+
+export async function createEscalation(
+  token: string,
+  ticketId: number,
+  payload: {
+    level: "nivel2" | "externo"
+    target_user_id?: number
+    reason: string
+    previous_tests_summary?: string
+    question?: string
+    shared_attachment_ids?: string[]
+  }
+): Promise<{
+  message: string
+  data: WorkOrderEscalationRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/escalations`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function acknowledgeEscalation(
+  token: string,
+  ticketId: number,
+  escalationId: number
+): Promise<{ message: string; data: WorkOrderEscalationRecord }> {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/tickets/${ticketId}/escalations/${escalationId}/acknowledge`,
+    {
+      method: "POST",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+    }
+  )
+  return parseJsonOrThrow(res)
+}
+
+export async function respondEscalation(
+  token: string,
+  ticketId: number,
+  escalationId: number,
+  payload: {
+    response_text: string
+    recommended_next_action?: string
+  }
+): Promise<{
+  message: string
+  data: WorkOrderEscalationRecord
+  intervention?: InterventionRecord
+  work_order?: WorkOrderRecord
+}> {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/tickets/${ticketId}/escalations/${escalationId}/respond`,
+    {
+      method: "POST",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  )
+  return parseJsonOrThrow(res)
+}
+
+export async function suspendEscalation(
+  token: string,
+  ticketId: number,
+  escalationId: number,
+  suspensionReason: string
+): Promise<{ message: string; data: WorkOrderEscalationRecord }> {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/tickets/${ticketId}/escalations/${escalationId}/suspend`,
+    {
+      method: "POST",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify({ suspension_reason: suspensionReason }),
+    }
+  )
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchEscalationPolicies(
+  token: string
+): Promise<{ data: EscalationPolicyRecord[] }> {
+  const res = await fetch(`${BASE_URL}/api/v1/escalations/policies`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateEscalationPolicy(
+  token: string,
+  payload: {
+    priority: string
+    response_minutes: number
+    escalation_minutes: number
+    auto_escalate_ge_philips: boolean
+  }
+): Promise<{ message: string; data: EscalationPolicyRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/escalations/policies`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function evaluateEscalationTimers(
+  token: string
+): Promise<{ message: string; data: EvaluateTimersResultRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/escalations/evaluate`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchEscalations(
+  token: string,
+  params?: { mine?: boolean; level?: string; status?: string }
+): Promise<{ total: number; data: WorkOrderEscalationRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/escalations`)
+  if (params?.mine) url.searchParams.set("mine", "true")
+  if (params?.level) url.searchParams.set("level", params.level)
+  if (params?.status) url.searchParams.set("status", params.status)
+  const res = await fetch(url.toString(), {
     cache: "no-store",
     headers: authHeaders(token),
   })

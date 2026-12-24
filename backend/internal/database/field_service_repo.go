@@ -107,6 +107,17 @@ type FieldServiceRepository interface {
 	ListAssignmentsByWorkOrder(workOrderID int64) ([]models.WorkOrderAssignment, error)
 	ResolveAssignment(id int64, status string, respondedBy int64, responseNotes string, applyToWorkOrder bool, expectedWOVersion int) (*models.WorkOrderAssignment, *models.WorkOrder, error)
 
+	// Escalamiento técnico y temporizadores P1–P4 sin duplicados (US-26 / AC04 / AC07)
+	FindFirstUserByRole(role models.UserRole) (*models.User, error)
+	ListEscalationPolicies() ([]models.EscalationPolicy, error)
+	UpsertEscalationPolicy(p models.EscalationPolicy) (*models.EscalationPolicy, error)
+	CreateEscalation(e *models.WorkOrderEscalation, setExternalAssignee bool, shareAttachmentIDs []string, moveToEscalated bool) (*models.WorkOrderEscalation, *models.WorkOrder, error)
+	GetEscalationByID(id int64) (*models.WorkOrderEscalation, error)
+	ListEscalations(workOrderID *int64, targetUserID *int64, onlyLevel string) ([]models.WorkOrderEscalation, error)
+	UpdateEscalationStatus(id int64, status string, actorID int64, responseText string, suspensionReason string) (*models.WorkOrderEscalation, error)
+	CreateEscalationAlertIfNew(alert *models.EscalationAlert) (bool, *models.EscalationAlert, error)
+	ListEscalationAlerts(workOrderID *int64, limit int) ([]models.EscalationAlert, error)
+
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
 	GetAttachmentByID(id string) (*models.Attachment, error)
@@ -301,33 +312,47 @@ type MemoryFieldServiceRepository struct {
 	nextWOID         int64
 	nextIntID        int64
 	nextAssignID     int64
+	nextEscID        int64
+	nextAlertID      int64
 	nextAuditID      int64
 	users            map[int64]*models.User
 	sessions         map[string]*models.UserSession // key: tokenHash
 	assets           map[int64]*models.Asset
 	workOrders       map[int64]*models.WorkOrder
-	interventions    map[int64][]*models.Intervention        // key: workOrderID
-	assignments      map[int64]*models.WorkOrderAssignment   // key: assignmentID
+	interventions    map[int64][]*models.Intervention      // key: workOrderID
+	assignments      map[int64]*models.WorkOrderAssignment // key: assignmentID
+	policies         map[string]*models.EscalationPolicy   // key: P1..P4
+	escalations      map[int64]*models.WorkOrderEscalation // key: escalationID
+	escalationAlerts map[string]*models.EscalationAlert    // key: dedupKey
 	attachments      map[string]*models.Attachment
 	auditEvents      []models.AuditEvent
 }
 
 func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 	r := &MemoryFieldServiceRepository{
-		nextUserID:    1,
-		nextAssetID:   1,
-		nextWOID:      1,
-		nextIntID:     1,
-		nextAssignID:  1,
-		nextAuditID:   1,
-		users:         make(map[int64]*models.User),
-		sessions:      make(map[string]*models.UserSession),
-		assets:        make(map[int64]*models.Asset),
-		workOrders:    make(map[int64]*models.WorkOrder),
-		interventions: make(map[int64][]*models.Intervention),
-		assignments:   make(map[int64]*models.WorkOrderAssignment),
-		attachments:   make(map[string]*models.Attachment),
-		auditEvents:   []models.AuditEvent{},
+		nextUserID:       1,
+		nextAssetID:      1,
+		nextWOID:         1,
+		nextIntID:        1,
+		nextAssignID:     1,
+		nextEscID:        1,
+		nextAlertID:      1,
+		nextAuditID:      1,
+		users:            make(map[int64]*models.User),
+		sessions:         make(map[string]*models.UserSession),
+		assets:           make(map[int64]*models.Asset),
+		workOrders:       make(map[int64]*models.WorkOrder),
+		interventions:    make(map[int64][]*models.Intervention),
+		assignments:      make(map[int64]*models.WorkOrderAssignment),
+		policies:         make(map[string]*models.EscalationPolicy),
+		escalations:      make(map[int64]*models.WorkOrderEscalation),
+		escalationAlerts: make(map[string]*models.EscalationAlert),
+		attachments:      make(map[string]*models.Attachment),
+		auditEvents:      []models.AuditEvent{},
+	}
+	for _, p := range models.DefaultEscalationPolicies() {
+		cp := p
+		r.policies[p.Priority] = &cp
 	}
 	_ = r.SeedDefaultData()
 	return r
@@ -1282,6 +1307,224 @@ func (r *MemoryFieldServiceRepository) ResolveAssignment(id int64, status string
 	retA := r.enrichAssignmentLocked(a)
 	retWO := r.enrichWorkOrderLocked(wo)
 	return &retA, &retWO, nil
+}
+
+func (r *MemoryFieldServiceRepository) FindFirstUserByRole(role models.UserRole) (*models.User, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var match *models.User
+	for _, u := range r.users {
+		if u.Role == role && u.IsActive {
+			if match == nil || u.ID < match.ID {
+				match = u
+			}
+		}
+	}
+	if match == nil {
+		return nil, ErrNotFound
+	}
+	cp := *match
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListEscalationPolicies() ([]models.EscalationPolicy, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	order := []string{"P1", "P2", "P3", "P4"}
+	out := make([]models.EscalationPolicy, 0, 4)
+	for _, pr := range order {
+		if p, ok := r.policies[pr]; ok {
+			out = append(out, *p)
+		}
+	}
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) UpsertEscalationPolicy(p models.EscalationPolicy) (*models.EscalationPolicy, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	pr := strings.ToUpper(strings.TrimSpace(p.Priority))
+	cp := p
+	cp.Priority = pr
+	cp.UpdatedAt = time.Now().UTC()
+	r.policies[pr] = &cp
+	ret := cp
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) enrichEscalationLocked(e *models.WorkOrderEscalation) models.WorkOrderEscalation {
+	cp := *e
+	if wo, ok := r.workOrders[cp.WorkOrderID]; ok {
+		cp.WorkOrderCode = wo.Code
+		cp.WorkOrderTitle = wo.Title
+		cp.WorkOrderPriority = wo.Priority
+	}
+	if u, ok := r.users[cp.TargetUserID]; ok {
+		cp.TargetUserName = u.FullName
+		cp.TargetUserRole = string(u.Role)
+	}
+	if u, ok := r.users[cp.RequestedBy]; ok {
+		cp.RequestedByName = u.FullName
+	}
+	if cp.RespondedBy != nil {
+		if u, ok := r.users[*cp.RespondedBy]; ok {
+			cp.RespondedByName = u.FullName
+		}
+	}
+	if len(e.SharedAttachmentIDs) > 0 {
+		cp.SharedAttachmentIDs = append([]string(nil), e.SharedAttachmentIDs...)
+	}
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) CreateEscalation(e *models.WorkOrderEscalation, setExternalAssignee bool, shareAttachmentIDs []string, moveToEscalated bool) (*models.WorkOrderEscalation, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wo, ok := r.workOrders[e.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	if key := strings.TrimSpace(e.AlertDedupKey); key != "" {
+		for _, existing := range r.escalations {
+			if existing.AlertDedupKey == key {
+				retE := r.enrichEscalationLocked(existing)
+				retW := r.enrichWorkOrderLocked(wo)
+				return &retE, &retW, ErrDuplicate
+			}
+		}
+	}
+	now := time.Now().UTC()
+	cp := *e
+	cp.ID = r.nextEscID
+	r.nextEscID++
+	if cp.Status == "" {
+		cp.Status = "open"
+	}
+	if cp.TriggerType == "" {
+		cp.TriggerType = "manual"
+	}
+	cp.SharedAttachmentIDs = append([]string(nil), shareAttachmentIDs...)
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	r.escalations[cp.ID] = &cp
+
+	if setExternalAssignee {
+		uid := cp.TargetUserID
+		wo.ExternalAssigneeID = &uid
+		for _, attID := range shareAttachmentIDs {
+			if a, exists := r.attachments[attID]; exists && a.WorkOrderID != nil && *a.WorkOrderID == wo.ID {
+				a.SharedWithExternal = true
+			}
+		}
+	}
+	if moveToEscalated && wo.Status != "escalada" && models.CanTransitionWorkOrder(wo.Status, "escalada") {
+		wo.Status = "escalada"
+	}
+	wo.Version++
+	wo.UpdatedAt = now
+
+	retE := r.enrichEscalationLocked(&cp)
+	retW := r.enrichWorkOrderLocked(wo)
+	return &retE, &retW, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetEscalationByID(id int64) (*models.WorkOrderEscalation, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	e, ok := r.escalations[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := r.enrichEscalationLocked(e)
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListEscalations(workOrderID *int64, targetUserID *int64, onlyLevel string) ([]models.WorkOrderEscalation, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	lvl := strings.ToLower(strings.TrimSpace(onlyLevel))
+	out := make([]models.WorkOrderEscalation, 0)
+	for _, e := range r.escalations {
+		if workOrderID != nil && e.WorkOrderID != *workOrderID {
+			continue
+		}
+		if targetUserID != nil && e.TargetUserID != *targetUserID {
+			continue
+		}
+		if lvl != "" && strings.ToLower(e.Level) != lvl {
+			continue
+		}
+		out = append(out, r.enrichEscalationLocked(e))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) UpdateEscalationStatus(id int64, status string, actorID int64, responseText string, suspensionReason string) (*models.WorkOrderEscalation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	e, ok := r.escalations[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	e.Status = strings.ToLower(strings.TrimSpace(status))
+	if e.Status == "acknowledged" && e.AcknowledgedAt == nil {
+		e.AcknowledgedAt = &now
+	}
+	if strings.TrimSpace(responseText) != "" {
+		e.ResponseText = strings.TrimSpace(responseText)
+		uid := actorID
+		e.RespondedBy = &uid
+		e.RespondedAt = &now
+	}
+	if strings.TrimSpace(suspensionReason) != "" {
+		e.SuspensionReason = strings.TrimSpace(suspensionReason)
+	}
+	e.UpdatedAt = now
+	cp := r.enrichEscalationLocked(e)
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) CreateEscalationAlertIfNew(alert *models.EscalationAlert) (bool, *models.EscalationAlert, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := strings.TrimSpace(alert.DedupKey)
+	if existing, ok := r.escalationAlerts[k]; ok {
+		cp := *existing
+		return false, &cp, nil
+	}
+	cp := *alert
+	cp.ID = r.nextAlertID
+	r.nextAlertID++
+	cp.DedupKey = k
+	cp.CreatedAt = time.Now().UTC()
+	if wo, ok := r.workOrders[cp.WorkOrderID]; ok {
+		cp.WorkOrderCode = wo.Code
+	}
+	r.escalationAlerts[k] = &cp
+	ret := cp
+	return true, &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListEscalationAlerts(workOrderID *int64, limit int) ([]models.EscalationAlert, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	out := make([]models.EscalationAlert, 0)
+	for _, a := range r.escalationAlerts {
+		if workOrderID != nil && a.WorkOrderID != *workOrderID {
+			continue
+		}
+		out = append(out, *a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }
 
 func (r *MemoryFieldServiceRepository) RecordAuditEvent(ev *models.AuditEvent) error {

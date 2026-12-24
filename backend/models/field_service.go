@@ -569,6 +569,86 @@ type WorkOrderAssignment struct {
 	CreatedAt           time.Time  `json:"created_at"`
 }
 
+// ============================================================================
+// US-26: Escalamiento Técnico (Daniel / SERVITRONIC) y Temporizadores P1–P4
+// ============================================================================
+
+// EscalationPolicy define las metas configurables de respuesta y escalamiento sin avance por prioridad.
+type EscalationPolicy struct {
+	Priority               string    `json:"priority"` // P1, P2, P3, P4
+	ResponseMinutes        int       `json:"response_minutes"`
+	EscalationMinutes      int       `json:"escalation_minutes"`
+	AutoEscalateGEPhilips  bool      `json:"auto_escalate_ge_philips"`
+	UpdatedAt              time.Time `json:"updated_at"`
+}
+
+// DefaultEscalationPolicies retorna las metas propuestas por Dirección SIGNA:
+// P1: 15m/2h, P2: 30m/4h, P3: 2h/24h, P4: 24h/48h.
+func DefaultEscalationPolicies() []EscalationPolicy {
+	now := time.Now().UTC()
+	return []EscalationPolicy{
+		{Priority: "P1", ResponseMinutes: 15, EscalationMinutes: 120, AutoEscalateGEPhilips: true, UpdatedAt: now},
+		{Priority: "P2", ResponseMinutes: 30, EscalationMinutes: 240, AutoEscalateGEPhilips: true, UpdatedAt: now},
+		{Priority: "P3", ResponseMinutes: 120, EscalationMinutes: 1440, AutoEscalateGEPhilips: true, UpdatedAt: now},
+		{Priority: "P4", ResponseMinutes: 1440, EscalationMinutes: 2880, AutoEscalateGEPhilips: false, UpdatedAt: now},
+	}
+}
+
+// WorkOrderEscalation registra un escalamiento manual o automático hacia Nivel 2 (Daniel) o Externo (SERVITRONIC).
+type WorkOrderEscalation struct {
+	ID                   int64      `json:"id"`
+	WorkOrderID          int64      `json:"work_order_id"`
+	WorkOrderCode        string     `json:"work_order_code,omitempty"`
+	WorkOrderTitle       string     `json:"work_order_title,omitempty"`
+	WorkOrderPriority    string     `json:"work_order_priority,omitempty"`
+	Level                string     `json:"level"`        // nivel2, externo
+	TriggerType          string     `json:"trigger_type"` // manual, auto_no_progress, auto_response_sla
+	TargetUserID         int64      `json:"target_user_id"`
+	TargetUserName       string     `json:"target_user_name,omitempty"`
+	TargetUserRole       string     `json:"target_user_role,omitempty"`
+	RequestedBy          int64      `json:"requested_by"`
+	RequestedByName      string     `json:"requested_by_name,omitempty"`
+	Reason               string     `json:"reason"`
+	PreviousTestsSummary string     `json:"previous_tests_summary,omitempty"`
+	Question             string     `json:"question,omitempty"`
+	SharedAttachmentIDs  []string   `json:"shared_attachment_ids,omitempty"`
+	Status               string     `json:"status"` // open, acknowledged, responded, suspended, closed
+	ResponseText         string     `json:"response_text,omitempty"`
+	RespondedBy          *int64     `json:"responded_by,omitempty"`
+	RespondedByName      string     `json:"responded_by_name,omitempty"`
+	RespondedAt          *time.Time `json:"responded_at,omitempty"`
+	AcknowledgedAt       *time.Time `json:"acknowledged_at,omitempty"`
+	SuspensionReason     string     `json:"suspension_reason,omitempty"`
+	AlertDedupKey        string     `json:"alert_dedup_key,omitempty"`
+	CreatedAt            time.Time  `json:"created_at"`
+	UpdatedAt            time.Time  `json:"updated_at"`
+}
+
+// EscalationAlert registra alertas emitidas por el motor de temporizadores con clave única anti-duplicados.
+type EscalationAlert struct {
+	ID            int64     `json:"id"`
+	WorkOrderID   int64     `json:"work_order_id"`
+	WorkOrderCode string    `json:"work_order_code,omitempty"`
+	AlertType     string    `json:"alert_type"` // response_sla_breached, no_progress_escalation
+	DedupKey      string    `json:"dedup_key"`
+	TargetUserID  *int64    `json:"target_user_id,omitempty"`
+	Message       string    `json:"message"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// TicketSLAStatus resume el estado actual del temporizador P1–P4 sobre una OT.
+type TicketSLAStatus struct {
+	Priority                 string `json:"priority"`
+	ResponseTargetMinutes    int    `json:"response_target_minutes"`
+	EscalationTargetMinutes  int    `json:"escalation_target_minutes"`
+	MinutesSinceCreated      int    `json:"minutes_since_created"`
+	MinutesSinceLastActivity int    `json:"minutes_since_last_activity"`
+	ResponseBreached         bool   `json:"response_breached"`
+	EscalationBreached       bool   `json:"escalation_breached"`
+	TimerSuspended           bool   `json:"timer_suspended"`
+	SuspensionReason         string `json:"suspension_reason,omitempty"`
+}
+
 func NormalizeInterventionType(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":

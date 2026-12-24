@@ -161,6 +161,53 @@ const FieldServiceMigrationSQL = `
 	CREATE INDEX IF NOT EXISTS idx_wo_assignments_to_primary ON work_order_assignments(to_primary_id);
 
 	-- =====================================================================
+	-- US-26: Escalamiento Técnico (Daniel / SERVITRONIC) y Temporizadores P1–P4
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS escalation_policies (
+		priority VARCHAR(10) PRIMARY KEY CHECK (priority IN ('P1', 'P2', 'P3', 'P4')),
+		response_minutes INTEGER NOT NULL CHECK (response_minutes > 0),
+		escalation_minutes INTEGER NOT NULL CHECK (escalation_minutes > 0),
+		auto_escalate_ge_philips BOOLEAN NOT NULL DEFAULT true,
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+
+	CREATE TABLE IF NOT EXISTS work_order_escalations (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		level VARCHAR(30) NOT NULL CHECK (level IN ('nivel2', 'externo')),
+		trigger_type VARCHAR(40) NOT NULL DEFAULT 'manual',
+		target_user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		requested_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		reason TEXT NOT NULL,
+		previous_tests_summary TEXT DEFAULT '',
+		question TEXT DEFAULT '',
+		shared_attachment_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+		status VARCHAR(30) NOT NULL DEFAULT 'open',
+		response_text TEXT DEFAULT '',
+		responded_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		responded_at TIMESTAMP WITH TIME ZONE,
+		acknowledged_at TIMESTAMP WITH TIME ZONE,
+		suspension_reason TEXT DEFAULT '',
+		alert_dedup_key VARCHAR(160) UNIQUE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_wo_escalations_wo ON work_order_escalations(work_order_id);
+	CREATE INDEX IF NOT EXISTS idx_wo_escalations_target ON work_order_escalations(target_user_id);
+	CREATE INDEX IF NOT EXISTS idx_wo_escalations_status ON work_order_escalations(status);
+
+	CREATE TABLE IF NOT EXISTS escalation_alerts (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		alert_type VARCHAR(50) NOT NULL,
+		dedup_key VARCHAR(180) NOT NULL UNIQUE,
+		target_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		message TEXT NOT NULL,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_escalation_alerts_wo ON escalation_alerts(work_order_id);
+
+	-- =====================================================================
 	-- US-20: Almacenamiento Privado de Evidencias (attachments)
 	-- =====================================================================
 	CREATE TABLE IF NOT EXISTS attachments (

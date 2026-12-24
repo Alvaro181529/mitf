@@ -85,6 +85,15 @@ func (r *PostgresFieldServiceRepository) SeedDefaultData() error {
 			}
 		}
 	}
+
+	// Sembrar políticas por defecto de temporizadores P1–P4 (US-26)
+	for _, p := range models.DefaultEscalationPolicies() {
+		_, _ = r.db.Exec(`
+			INSERT INTO escalation_policies (priority, response_minutes, escalation_minutes, auto_escalate_ge_philips, updated_at)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (priority) DO NOTHING
+		`, p.Priority, p.ResponseMinutes, p.EscalationMinutes, p.AutoEscalateGEPhilips, time.Now().UTC())
+	}
 	return nil
 }
 
@@ -1436,6 +1445,345 @@ func (r *PostgresFieldServiceRepository) ResolveAssignment(id int64, status stri
 		return nil, nil, err
 	}
 	return updatedA, updatedWO, nil
+}
+
+func (r *PostgresFieldServiceRepository) FindFirstUserByRole(role models.UserRole) (*models.User, error) {
+	return scanUser(r.db.QueryRow(`
+		SELECT id, username, email, full_name, role, organization, password_hash, is_active, created_at, updated_at
+		FROM users
+		WHERE LOWER(role) = LOWER($1) AND is_active = true
+		ORDER BY id ASC
+		LIMIT 1
+	`, string(role)))
+}
+
+func (r *PostgresFieldServiceRepository) ListEscalationPolicies() ([]models.EscalationPolicy, error) {
+	rows, err := r.db.Query(`
+		SELECT priority, response_minutes, escalation_minutes, auto_escalate_ge_philips, updated_at
+		FROM escalation_policies
+		ORDER BY priority ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.EscalationPolicy{}
+	for rows.Next() {
+		var p models.EscalationPolicy
+		if err := rows.Scan(&p.Priority, &p.ResponseMinutes, &p.EscalationMinutes, &p.AutoEscalateGEPhilips, &p.UpdatedAt); err != nil {
+			return nil, err
+		}
+		p.UpdatedAt = p.UpdatedAt.UTC()
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return models.DefaultEscalationPolicies(), nil
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpsertEscalationPolicy(p models.EscalationPolicy) (*models.EscalationPolicy, error) {
+	pr := strings.ToUpper(strings.TrimSpace(p.Priority))
+	now := time.Now().UTC()
+	_, err := r.db.Exec(`
+		INSERT INTO escalation_policies (priority, response_minutes, escalation_minutes, auto_escalate_ge_philips, updated_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (priority) DO UPDATE
+		SET response_minutes = EXCLUDED.response_minutes,
+		    escalation_minutes = EXCLUDED.escalation_minutes,
+		    auto_escalate_ge_philips = EXCLUDED.auto_escalate_ge_philips,
+		    updated_at = EXCLUDED.updated_at
+	`, pr, p.ResponseMinutes, p.EscalationMinutes, p.AutoEscalateGEPhilips, now)
+	if err != nil {
+		return nil, err
+	}
+	cp := p
+	cp.Priority = pr
+	cp.UpdatedAt = now
+	return &cp, nil
+}
+
+const escalationSelectCols = `
+	e.id, e.work_order_id, COALESCE(w.code, ''), COALESCE(w.title, ''), COALESCE(w.priority, ''),
+	e.level, e.trigger_type, e.target_user_id, COALESCE(ut.full_name, ''), COALESCE(ut.role, ''),
+	e.requested_by, COALESCE(ur.full_name, ''), e.reason, COALESCE(e.previous_tests_summary, ''),
+	COALESCE(e.question, ''), e.shared_attachment_ids, e.status, COALESCE(e.response_text, ''),
+	e.responded_by, COALESCE(ures.full_name, ''), e.responded_at, e.acknowledged_at,
+	COALESCE(e.suspension_reason, ''), e.alert_dedup_key, e.created_at, e.updated_at
+`
+
+const escalationFromJoins = `
+	FROM work_order_escalations e
+	LEFT JOIN work_orders w ON w.id = e.work_order_id
+	LEFT JOIN users ut ON ut.id = e.target_user_id
+	LEFT JOIN users ur ON ur.id = e.requested_by
+	LEFT JOIN users ures ON ures.id = e.responded_by
+`
+
+func scanEscalation(row interface {
+	Scan(dest ...interface{}) error
+}) (*models.WorkOrderEscalation, error) {
+	var e models.WorkOrderEscalation
+	var sharedJSON []byte
+	var respBy sql.NullInt64
+	var respAt, ackAt sql.NullTime
+	var dedup sql.NullString
+	err := row.Scan(
+		&e.ID, &e.WorkOrderID, &e.WorkOrderCode, &e.WorkOrderTitle, &e.WorkOrderPriority,
+		&e.Level, &e.TriggerType, &e.TargetUserID, &e.TargetUserName, &e.TargetUserRole,
+		&e.RequestedBy, &e.RequestedByName, &e.Reason, &e.PreviousTestsSummary,
+		&e.Question, &sharedJSON, &e.Status, &e.ResponseText,
+		&respBy, &e.RespondedByName, &respAt, &ackAt,
+		&e.SuspensionReason, &dedup, &e.CreatedAt, &e.UpdatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if len(sharedJSON) > 0 {
+		_ = json.Unmarshal(sharedJSON, &e.SharedAttachmentIDs)
+	}
+	if respBy.Valid {
+		v := respBy.Int64
+		e.RespondedBy = &v
+	}
+	if respAt.Valid {
+		t := respAt.Time.UTC()
+		e.RespondedAt = &t
+	}
+	if ackAt.Valid {
+		t := ackAt.Time.UTC()
+		e.AcknowledgedAt = &t
+	}
+	if dedup.Valid {
+		e.AlertDedupKey = dedup.String
+	}
+	e.CreatedAt = e.CreatedAt.UTC()
+	e.UpdatedAt = e.UpdatedAt.UTC()
+	return &e, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateEscalation(e *models.WorkOrderEscalation, setExternalAssignee bool, shareAttachmentIDs []string, moveToEscalated bool) (*models.WorkOrderEscalation, *models.WorkOrder, error) {
+	wo, err := r.GetWorkOrderByID(e.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if key := strings.TrimSpace(e.AlertDedupKey); key != "" {
+		if existing, err := scanEscalation(r.db.QueryRow(`SELECT `+escalationSelectCols+escalationFromJoins+` WHERE e.alert_dedup_key = $1`, key)); err == nil {
+			return existing, wo, ErrDuplicate
+		}
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	sharedBytes, _ := json.Marshal(shareAttachmentIDs)
+	status := e.Status
+	if status == "" {
+		status = "open"
+	}
+	trigger := e.TriggerType
+	if trigger == "" {
+		trigger = "manual"
+	}
+
+	var id int64
+	err = tx.QueryRow(`
+		INSERT INTO work_order_escalations (
+			work_order_id, level, trigger_type, target_user_id, requested_by,
+			reason, previous_tests_summary, question, shared_attachment_ids,
+			status, alert_dedup_key, created_at, updated_at
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+		RETURNING id
+	`, e.WorkOrderID, e.Level, trigger, e.TargetUserID, e.RequestedBy,
+		e.Reason, e.PreviousTestsSummary, e.Question, sharedBytes,
+		status, sqlNullStr(e.AlertDedupKey), now).Scan(&id)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "alert_dedup_key") && e.AlertDedupKey != "" {
+			if existing, err2 := scanEscalation(r.db.QueryRow(`SELECT `+escalationSelectCols+escalationFromJoins+` WHERE e.alert_dedup_key = $1`, e.AlertDedupKey)); err2 == nil {
+				return existing, wo, ErrDuplicate
+			}
+		}
+		return nil, nil, err
+	}
+
+	if setExternalAssignee {
+		_, err = tx.Exec(`UPDATE work_orders SET external_assignee_id = $1, updated_at = $2 WHERE id = $3`, e.TargetUserID, now, wo.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, attID := range shareAttachmentIDs {
+			_, err = tx.Exec(`UPDATE attachments SET shared_with_external = true WHERE id = $1 AND work_order_id = $2`, attID, wo.ID)
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+
+	nextStatus := wo.Status
+	if moveToEscalated && wo.Status != "escalada" && models.CanTransitionWorkOrder(wo.Status, "escalada") {
+		nextStatus = "escalada"
+	}
+	_, err = tx.Exec(`UPDATE work_orders SET status = $1, version = version + 1, updated_at = $2 WHERE id = $3`, nextStatus, now, wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	createdE, err := r.GetEscalationByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return createdE, updatedWO, nil
+}
+
+func (r *PostgresFieldServiceRepository) GetEscalationByID(id int64) (*models.WorkOrderEscalation, error) {
+	return scanEscalation(r.db.QueryRow(`SELECT `+escalationSelectCols+escalationFromJoins+` WHERE e.id = $1`, id))
+}
+
+func (r *PostgresFieldServiceRepository) ListEscalations(workOrderID *int64, targetUserID *int64, onlyLevel string) ([]models.WorkOrderEscalation, error) {
+	where := []string{"1=1"}
+	args := []interface{}{}
+	idx := 1
+	if workOrderID != nil {
+		where = append(where, fmt.Sprintf("e.work_order_id = $%d", idx))
+		args = append(args, *workOrderID)
+		idx++
+	}
+	if targetUserID != nil {
+		where = append(where, fmt.Sprintf("e.target_user_id = $%d", idx))
+		args = append(args, *targetUserID)
+		idx++
+	}
+	if lvl := strings.ToLower(strings.TrimSpace(onlyLevel)); lvl != "" {
+		where = append(where, fmt.Sprintf("LOWER(e.level) = $%d", idx))
+		args = append(args, lvl)
+		idx++
+	}
+	rows, err := r.db.Query(`SELECT `+escalationSelectCols+escalationFromJoins+` WHERE `+strings.Join(where, " AND ")+` ORDER BY e.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.WorkOrderEscalation{}
+	for rows.Next() {
+		e, err := scanEscalation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *e)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpdateEscalationStatus(id int64, status string, actorID int64, responseText string, suspensionReason string) (*models.WorkOrderEscalation, error) {
+	now := time.Now().UTC()
+	st := strings.ToLower(strings.TrimSpace(status))
+	_, err := r.db.Exec(`
+		UPDATE work_order_escalations
+		SET status = $1,
+		    acknowledged_at = CASE WHEN $1 = 'acknowledged' AND acknowledged_at IS NULL THEN $2 ELSE acknowledged_at END,
+		    response_text = CASE WHEN $3 <> '' THEN $3 ELSE response_text END,
+		    responded_by = CASE WHEN $3 <> '' THEN $4 ELSE responded_by END,
+		    responded_at = CASE WHEN $3 <> '' THEN $2 ELSE responded_at END,
+		    suspension_reason = CASE WHEN $5 <> '' THEN $5 ELSE suspension_reason END,
+		    updated_at = $2
+		WHERE id = $6
+	`, st, now, strings.TrimSpace(responseText), actorID, strings.TrimSpace(suspensionReason), id)
+	if err != nil {
+		return nil, err
+	}
+	return r.GetEscalationByID(id)
+}
+
+func (r *PostgresFieldServiceRepository) CreateEscalationAlertIfNew(alert *models.EscalationAlert) (bool, *models.EscalationAlert, error) {
+	now := time.Now().UTC()
+	k := strings.TrimSpace(alert.DedupKey)
+	var id int64
+	err := r.db.QueryRow(`
+		INSERT INTO escalation_alerts (work_order_id, alert_type, dedup_key, target_user_id, message, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		ON CONFLICT (dedup_key) DO NOTHING
+		RETURNING id
+	`, alert.WorkOrderID, alert.AlertType, k, alert.TargetUserID, alert.Message, now).Scan(&id)
+	if err == sql.ErrNoRows {
+		// Ya existía esta alerta deduplicada
+		var existing models.EscalationAlert
+		var tUID sql.NullInt64
+		_ = r.db.QueryRow(`
+			SELECT a.id, a.work_order_id, COALESCE(w.code, ''), a.alert_type, a.dedup_key, a.target_user_id, a.message, a.created_at
+			FROM escalation_alerts a LEFT JOIN work_orders w ON w.id = a.work_order_id
+			WHERE a.dedup_key = $1
+		`, k).Scan(&existing.ID, &existing.WorkOrderID, &existing.WorkOrderCode, &existing.AlertType, &existing.DedupKey, &tUID, &existing.Message, &existing.CreatedAt)
+		if tUID.Valid {
+			v := tUID.Int64
+			existing.TargetUserID = &v
+		}
+		existing.CreatedAt = existing.CreatedAt.UTC()
+		return false, &existing, nil
+	}
+	if err != nil {
+		return false, nil, err
+	}
+	cp := *alert
+	cp.ID = id
+	cp.DedupKey = k
+	cp.CreatedAt = now
+	return true, &cp, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListEscalationAlerts(workOrderID *int64, limit int) ([]models.EscalationAlert, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var rows *sql.Rows
+	var err error
+	if workOrderID != nil {
+		rows, err = r.db.Query(`
+			SELECT a.id, a.work_order_id, COALESCE(w.code, ''), a.alert_type, a.dedup_key, a.target_user_id, a.message, a.created_at
+			FROM escalation_alerts a LEFT JOIN work_orders w ON w.id = a.work_order_id
+			WHERE a.work_order_id = $1
+			ORDER BY a.id DESC LIMIT $2
+		`, *workOrderID, limit)
+	} else {
+		rows, err = r.db.Query(`
+			SELECT a.id, a.work_order_id, COALESCE(w.code, ''), a.alert_type, a.dedup_key, a.target_user_id, a.message, a.created_at
+			FROM escalation_alerts a LEFT JOIN work_orders w ON w.id = a.work_order_id
+			ORDER BY a.id DESC LIMIT $1
+		`, limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.EscalationAlert{}
+	for rows.Next() {
+		var a models.EscalationAlert
+		var tUID sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.WorkOrderID, &a.WorkOrderCode, &a.AlertType, &a.DedupKey, &tUID, &a.Message, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		if tUID.Valid {
+			v := tUID.Int64
+			a.TargetUserID = &v
+		}
+		a.CreatedAt = a.CreatedAt.UTC()
+		out = append(out, a)
+	}
+	return out, nil
 }
 
 func sqlNullStr(s string) sql.NullString {

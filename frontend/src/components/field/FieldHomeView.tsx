@@ -8,6 +8,7 @@ import {
   WorkOrderSummaryRecord,
   fetchTickets,
   fetchTicketsSummary,
+  evaluateEscalationTimers,
 } from "@/lib/fieldServiceApi"
 import { formatLocalDateTime } from "@/lib/datetime"
 import {
@@ -81,11 +82,14 @@ function originBadge(origin: string): { label: string; cls: string; isAuto: bool
 export function FieldHomeView() {
   const { token, user, hasPermission } = useAuth()
   const canCreate = user?.role === "superadmin" || hasPermission("work_orders:create")
+  const canEvaluateTimers = user?.role === "superadmin" || hasPermission("work_orders:read_all")
 
   const [summary, setSummary] = useState<WorkOrderSummaryRecord | null>(null)
   const [tickets, setTickets] = useState<WorkOrderRecord[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [evaluating, setEvaluating] = useState(false)
+  const [evalNotice, setEvalNotice] = useState<string | null>(null)
 
   const [quickFilter, setQuickFilter] = useState<QuickFilter>("all")
   const [originFilter, setOriginFilter] = useState<OriginFilter>("")
@@ -213,8 +217,47 @@ export function FieldHomeView() {
             <MessageSquarePlus className="w-4 h-4 text-emerald-400" />
             Avance &lt;2 min
           </Link>
+          {canEvaluateTimers && token && (
+            <button
+              type="button"
+              disabled={evaluating}
+              onClick={async () => {
+                setEvaluating(true)
+                setEvalNotice(null)
+                try {
+                  const res = await evaluateEscalationTimers(token)
+                  const d = res.data
+                  setEvalNotice(
+                    `Temporizadores P1–P4 evaluados (${d.open_tickets_checked} OT abiertas): ${d.alerts_created} alertas nuevas, ${d.escalations_created} auto-escalamientos, ${d.alerts_skipped_dedup} duplicados omitidos.`
+                  )
+                  await loadData()
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : "Error evaluando temporizadores")
+                } finally {
+                  setEvaluating(false)
+                }
+              }}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-3 rounded-xl bg-orange-950/70 hover:bg-orange-900/70 text-orange-200 text-xs sm:text-sm font-semibold border border-orange-700/60 transition-colors min-h-[48px] disabled:opacity-50"
+            >
+              <Clock className={`w-4 h-4 text-orange-400 ${evaluating ? "animate-spin" : ""}`} />
+              {evaluating ? "Evaluando SLA..." : "Evaluar SLA P1–P4"}
+            </button>
+          )}
         </div>
       </div>
+
+      {evalNotice && (
+        <div className="rounded-xl border border-orange-800/60 bg-orange-950/30 px-4 py-2.5 text-xs text-orange-200 flex items-center justify-between gap-2">
+          <span>{evalNotice}</span>
+          <button
+            type="button"
+            onClick={() => setEvalNotice(null)}
+            className="text-orange-300 hover:text-white shrink-0"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* 4 Tarjetas KPI Táctiles (US-21: Mis OT, Críticas, Vencidas, Consultas pendientes) */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">

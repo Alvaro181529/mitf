@@ -186,6 +186,10 @@ func main() {
 	mux.HandleFunc("/tickets", ticketsHandler.TicketsRouter)
 	mux.HandleFunc("/tickets/", ticketsHandler.TicketsRouter)
 	mux.HandleFunc("/api/v1/interventions/recent", authHandler.RequireAuth(ticketsHandler.RecentInterventionsHandler))
+	mux.HandleFunc("/api/v1/escalations", ticketsHandler.EscalationsRouter)
+	mux.HandleFunc("/api/v1/escalations/", ticketsHandler.EscalationsRouter)
+	mux.HandleFunc("/api/escalations", ticketsHandler.EscalationsRouter)
+	mux.HandleFunc("/api/escalations/", ticketsHandler.EscalationsRouter)
 
 	// Aplicar middleware CORS
 	serverHandler := handlers.CORSMiddleware(mux)

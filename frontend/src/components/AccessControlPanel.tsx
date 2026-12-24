@@ -7,12 +7,15 @@ import {
   AuthUser,
   RoleDescriptor,
   AuditEventRecord,
+  EscalationPolicyRecord,
   UserRole,
   fetchUsers,
   createUser,
   updateUser,
   fetchRBACMatrix,
   fetchAuditEvents,
+  fetchEscalationPolicies,
+  updateEscalationPolicy,
 } from "@/lib/fieldServiceApi"
 import { formatLocalDateTime, formatUTCReference } from "@/lib/datetime"
 import {
@@ -34,7 +37,7 @@ import {
   FileSearch,
 } from "lucide-react"
 
-type TabId = "rbac" | "users" | "audit"
+type TabId = "rbac" | "users" | "audit" | "policies"
 
 const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: "superadmin", label: "Super Administrador (Acceso Total)" },
@@ -85,6 +88,8 @@ export function AccessControlPanel() {
   const [roles, setRoles] = useState<RoleDescriptor[]>([])
   const [users, setUsers] = useState<AuthUser[]>([])
   const [auditEvents, setAuditEvents] = useState<AuditEventRecord[]>([])
+  const [policies, setPolicies] = useState<EscalationPolicyRecord[]>([])
+  const [savingPolicy, setSavingPolicy] = useState<string | null>(null)
   const [auditEntityFilter, setAuditEntityFilter] = useState<string>("")
   const [loadingData, setLoadingData] = useState<boolean>(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -113,6 +118,13 @@ export function AccessControlPanel() {
     try {
       const rbacRes = await fetchRBACMatrix(token)
       setRoles(rbacRes.roles || [])
+
+      try {
+        const polRes = await fetchEscalationPolicies(token)
+        setPolicies(polRes.data || [])
+      } catch {
+        setPolicies([])
+      }
 
       if (canReadUsers) {
         try {
@@ -355,6 +367,19 @@ export function AccessControlPanel() {
         >
           <History className="w-4 h-4" />
           Auditoría Inmutable ({auditEvents.length})
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("policies")}
+          className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold border transition-colors ${
+            activeTab === "policies"
+              ? "bg-orange-950/80 text-orange-200 border-orange-700/70"
+              : "bg-slate-900/60 text-slate-400 border-slate-800 hover:text-slate-200"
+          }`}
+        >
+          <Clock className="w-4 h-4" />
+          Temporizadores P1–P4 ({policies.length || 4})
         </button>
       </div>
 
@@ -762,6 +787,123 @@ export function AccessControlPanel() {
               </div>
             </>
           )}
+        </div>
+      )}
+
+      {/* TAB 4: Temporizadores Configurables P1–P4 (US-26) */}
+      {activeTab === "policies" && (
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 text-xs text-slate-300">
+            <strong className="text-orange-300">US-26 · Metas de Respuesta y Escalamiento Sin Avance (P1–P4):</strong>{" "}
+            Valores configurables en servidor (por defecto P1: 15m/2h, P2: 30m/4h, P3: 2h/24h, P4: 24h/48h). Las alertas
+            usan clave única de deduplicación para evitar avisos repetidos.
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {policies.map((pol) => (
+              <div
+                key={pol.priority}
+                className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold text-slate-100 font-mono">
+                    Prioridad {pol.priority}
+                  </span>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Resp: {pol.response_minutes}m · Esc: {pol.escalation_minutes}m
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div>
+                    <label className="text-slate-400 block mb-1">Meta Respuesta (min)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pol.response_minutes}
+                      onChange={(e) => {
+                        const val = Number(e.target.value)
+                        setPolicies((prev) =>
+                          prev.map((p) =>
+                            p.priority === pol.priority ? { ...p, response_minutes: val } : p
+                          )
+                        )
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-slate-400 block mb-1">Escalamiento sin avance (min)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={pol.escalation_minutes}
+                      onChange={(e) => {
+                        const val = Number(e.target.value)
+                        setPolicies((prev) =>
+                          prev.map((p) =>
+                            p.priority === pol.priority ? { ...p, escalation_minutes: val } : p
+                          )
+                        )
+                      }}
+                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pol.auto_escalate_ge_philips}
+                    onChange={(e) => {
+                      const checked = e.target.checked
+                      setPolicies((prev) =>
+                        prev.map((p) =>
+                          p.priority === pol.priority
+                            ? { ...p, auto_escalate_ge_philips: checked }
+                            : p
+                        )
+                      )
+                    }}
+                    className="rounded border-slate-600 accent-orange-500"
+                  />
+                  Auto-escalar casos GE / Philips a Daniel (Nivel 2) al vencer umbral
+                </label>
+
+                {canManageUsers && (
+                  <button
+                    type="button"
+                    disabled={savingPolicy === pol.priority}
+                    onClick={async () => {
+                      if (!token) return
+                      setSavingPolicy(pol.priority)
+                      setErrorMsg(null)
+                      setSuccessMsg(null)
+                      try {
+                        await updateEscalationPolicy(token, {
+                          priority: pol.priority,
+                          response_minutes: pol.response_minutes,
+                          escalation_minutes: pol.escalation_minutes,
+                          auto_escalate_ge_philips: pol.auto_escalate_ge_philips,
+                        })
+                        setSuccessMsg(`Política ${pol.priority} guardada correctamente.`)
+                        await loadData()
+                      } catch (err) {
+                        setErrorMsg(
+                          err instanceof Error ? err.message : "Error guardando política SLA"
+                        )
+                      } finally {
+                        setSavingPolicy(null)
+                      }
+                    }}
+                    className="w-full py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    {savingPolicy === pol.priority ? "Guardando..." : `Guardar Política ${pol.priority}`}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>

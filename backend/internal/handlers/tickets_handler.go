@@ -173,6 +173,40 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// US-26: Escalamiento técnico (Daniel Nivel 2 / SERVITRONIC Externo)
+	if len(parts) == 2 && (parts[1] == "escalations" || parts[1] == "escalaciones") {
+		switch r.Method {
+		case http.MethodGet:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.listTicketEscalations(w, r, id)
+			})(w, r)
+		case http.MethodPost:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.createTicketEscalation(w, r, id)
+			})(w, r)
+		default:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
+		}
+		return
+	}
+
+	if len(parts) == 4 && (parts[1] == "escalations" || parts[1] == "escalaciones") &&
+		(parts[3] == "acknowledge" || parts[3] == "respond" || parts[3] == "suspend") {
+		if r.Method != http.MethodPost {
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Solo se permite POST"})
+			return
+		}
+		escID, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || escID <= 0 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "ID de escalamiento inválido"})
+			return
+		}
+		h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			h.handleEscalationAction(w, r, id, escID, parts[3])
+		})(w, r)
+		return
+	}
+
 	sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Ruta de tickets no encontrada"})
 }
 
@@ -582,6 +616,22 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		pendingHandoff = p
 	}
 
+	// US-26: Escalamientos vinculados y estado de temporizador P1–P4
+	var escTargetFilter *int64
+	if ac.User.Role == models.RoleExterno {
+		uid := ac.User.ID
+		escTargetFilter = &uid
+	}
+	allEscs, _ := h.repo.ListEscalations(&woID, nil, "")
+	visibleEscs := allEscs
+	if escTargetFilter != nil {
+		visibleEscs, _ = h.repo.ListEscalations(&woID, escTargetFilter, "")
+	}
+	if visibleEscs == nil {
+		visibleEscs = []models.WorkOrderEscalation{}
+	}
+	slaStatus, _ := computeTicketSLAWithAnchor(wo, interventions, allEscs, h.loadPoliciesMap(), time.Now().UTC())
+
 	sendJSON(w, http.StatusOK, map[string]interface{}{
 		"data":                wo,
 		"interventions":       interventions,
@@ -590,6 +640,8 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		"has_verification":    hasVerification,
 		"assignments":         assignments,
 		"pending_handoff":     pendingHandoff,
+		"escalations":         visibleEscs,
+		"sla_status":          slaStatus,
 	})
 }
 
