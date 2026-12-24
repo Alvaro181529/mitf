@@ -1792,3 +1792,356 @@ func sqlNullStr(s string) sql.NullString {
 	}
 	return sql.NullString{String: s, Valid: true}
 }
+
+// ---------- US-27: Mesa Técnica (Consultas y Opiniones) en PostgreSQL ----------
+
+func (r *PostgresFieldServiceRepository) loadConsultationDetails(c *models.Consultation) error {
+	pRows, err := r.db.Query(`
+		SELECT p.id, p.consultation_id, p.user_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       p.notified_at, p.acknowledged_at, p.latest_stance, p.last_responded_at
+		FROM consultation_participants p
+		LEFT JOIN users u ON u.id = p.user_id
+		WHERE p.consultation_id = $1
+		ORDER BY p.id ASC
+	`, c.ID)
+	if err != nil {
+		return err
+	}
+	defer pRows.Close()
+	parts := []models.ConsultationParticipant{}
+	for pRows.Next() {
+		var p models.ConsultationParticipant
+		var ackAt, respAt sql.NullTime
+		if err := pRows.Scan(&p.ID, &p.ConsultationID, &p.UserID, &p.UserName, &p.UserRole, &p.NotifiedAt, &ackAt, &p.LatestStance, &respAt); err != nil {
+			return err
+		}
+		p.NotifiedAt = p.NotifiedAt.UTC()
+		if ackAt.Valid {
+			t := ackAt.Time.UTC()
+			p.AcknowledgedAt = &t
+		}
+		if respAt.Valid {
+			t := respAt.Time.UTC()
+			p.LastRespondedAt = &t
+		}
+		parts = append(parts, p)
+	}
+	c.Participants = parts
+
+	oRows, err := r.db.Query(`
+		SELECT o.id, o.consultation_id, o.author_id, COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       o.stance, COALESCE(o.rationale, ''), COALESCE(o.alternative_proposal, ''), o.created_at
+		FROM consultation_opinions o
+		LEFT JOIN users u ON u.id = o.author_id
+		WHERE o.consultation_id = $1
+		ORDER BY o.id ASC
+	`, c.ID)
+	if err != nil {
+		return err
+	}
+	defer oRows.Close()
+	ops := []models.ConsultationOpinion{}
+	for oRows.Next() {
+		var o models.ConsultationOpinion
+		if err := oRows.Scan(&o.ID, &o.ConsultationID, &o.AuthorID, &o.AuthorName, &o.AuthorRole, &o.Stance, &o.Rationale, &o.AlternativeProposal, &o.CreatedAt); err != nil {
+			return err
+		}
+		o.CreatedAt = o.CreatedAt.UTC()
+		ops = append(ops, o)
+	}
+	c.Opinions = ops
+	c.Summary = models.ComputeConsultationSummary(c, time.Now().UTC())
+	return nil
+}
+
+const consultationSelectCols = `
+	c.id, c.work_order_id, COALESCE(w.code, ''), COALESCE(w.title, ''),
+	c.created_by, COALESCE(uc.full_name, ''), COALESCE(uc.role, ''),
+	c.question, COALESCE(c.proposal, ''), c.alternatives_json,
+	COALESCE(c.rationale, ''), COALESCE(c.risks, ''), c.evidence_attachment_ids,
+	c.due_at, c.status, COALESCE(c.resolution_notes, ''),
+	c.resolved_by, COALESCE(ur.full_name, ''), c.resolved_at,
+	c.created_at, c.updated_at
+`
+
+const consultationFromJoins = `
+	FROM consultations c
+	LEFT JOIN work_orders w ON w.id = c.work_order_id
+	LEFT JOIN users uc ON uc.id = c.created_by
+	LEFT JOIN users ur ON ur.id = c.resolved_by
+`
+
+func scanConsultationRow(s interface{ Scan(dest ...interface{}) error }) (*models.Consultation, error) {
+	var c models.Consultation
+	var altBytes, evBytes []byte
+	var dueAt, resAt sql.NullTime
+	var resBy sql.NullInt64
+	if err := s.Scan(
+		&c.ID, &c.WorkOrderID, &c.WorkOrderCode, &c.WorkOrderTitle,
+		&c.CreatedBy, &c.CreatedByName, &c.CreatedByRole,
+		&c.Question, &c.Proposal, &altBytes,
+		&c.Rationale, &c.Risks, &evBytes,
+		&dueAt, &c.Status, &c.ResolutionNotes,
+		&resBy, &c.ResolvedByName, &resAt,
+		&c.CreatedAt, &c.UpdatedAt,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if len(altBytes) > 0 {
+		_ = json.Unmarshal(altBytes, &c.Alternatives)
+	}
+	if c.Alternatives == nil {
+		c.Alternatives = []string{}
+	}
+	if len(evBytes) > 0 {
+		_ = json.Unmarshal(evBytes, &c.EvidenceAttachmentIDs)
+	}
+	if c.EvidenceAttachmentIDs == nil {
+		c.EvidenceAttachmentIDs = []string{}
+	}
+	if dueAt.Valid {
+		t := dueAt.Time.UTC()
+		c.DueAt = &t
+	}
+	if resBy.Valid {
+		v := resBy.Int64
+		c.ResolvedBy = &v
+	}
+	if resAt.Valid {
+		t := resAt.Time.UTC()
+		c.ResolvedAt = &t
+	}
+	c.CreatedAt = c.CreatedAt.UTC()
+	c.UpdatedAt = c.UpdatedAt.UTC()
+	return &c, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateConsultation(c *models.Consultation, participantUserIDs []int64, moveToReview bool) (*models.Consultation, *models.WorkOrder, error) {
+	wo, err := r.GetWorkOrderByID(c.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	altJSON, _ := json.Marshal(c.Alternatives)
+	if len(c.Alternatives) == 0 {
+		altJSON = []byte("[]")
+	}
+	evJSON, _ := json.Marshal(c.EvidenceAttachmentIDs)
+	if len(c.EvidenceAttachmentIDs) == 0 {
+		evJSON = []byte("[]")
+	}
+	st := c.Status
+	if st == "" {
+		st = "open"
+	}
+
+	var id int64
+	err = tx.QueryRow(`
+		INSERT INTO consultations (
+			work_order_id, created_by, question, proposal, alternatives_json,
+			rationale, risks, evidence_attachment_ids, due_at, status, created_at, updated_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+		RETURNING id
+	`, c.WorkOrderID, c.CreatedBy, c.Question, c.Proposal, string(altJSON),
+		c.Rationale, c.Risks, string(evJSON), c.DueAt, st, now, now,
+	).Scan(&id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	seen := make(map[int64]bool)
+	for _, uid := range participantUserIDs {
+		if uid <= 0 || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		_, err = tx.Exec(`
+			INSERT INTO consultation_participants (consultation_id, user_id, notified_at, latest_stance)
+			VALUES ($1,$2,$3,'pendiente')
+			ON CONFLICT (consultation_id, user_id) DO NOTHING
+		`, id, uid, now)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if moveToReview && wo.Status != "en_revision" && models.CanTransitionWorkOrder(wo.Status, "en_revision") {
+		_, err = tx.Exec(`UPDATE work_orders SET status = 'en_revision', version = version + 1, updated_at = $1 WHERE id = $2`, now, wo.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	createdC, err := r.GetConsultationByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return createdC, updatedWO, nil
+}
+
+func (r *PostgresFieldServiceRepository) GetConsultationByID(id int64) (*models.Consultation, error) {
+	c, err := scanConsultationRow(r.db.QueryRow(`SELECT `+consultationSelectCols+consultationFromJoins+` WHERE c.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if err := r.loadConsultationDetails(c); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListConsultations(workOrderID *int64, participantUserID *int64, status string) ([]models.Consultation, error) {
+	where := []string{"1=1"}
+	args := []interface{}{}
+	idx := 1
+	if workOrderID != nil {
+		where = append(where, fmt.Sprintf("c.work_order_id = $%d", idx))
+		args = append(args, *workOrderID)
+		idx++
+	}
+	if st := strings.ToLower(strings.TrimSpace(status)); st != "" {
+		where = append(where, fmt.Sprintf("LOWER(c.status) = $%d", idx))
+		args = append(args, st)
+		idx++
+	}
+	if participantUserID != nil {
+		where = append(where, fmt.Sprintf("(c.created_by = $%d OR EXISTS (SELECT 1 FROM consultation_participants p WHERE p.consultation_id = c.id AND p.user_id = $%d))", idx, idx))
+		args = append(args, *participantUserID)
+		idx++
+	}
+	rows, err := r.db.Query(`SELECT `+consultationSelectCols+consultationFromJoins+` WHERE `+strings.Join(where, " AND ")+` ORDER BY c.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Consultation{}
+	for rows.Next() {
+		c, err := scanConsultationRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.loadConsultationDetails(c); err != nil {
+			return nil, err
+		}
+		out = append(out, *c)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) AcknowledgeConsultation(consultationID int64, userID int64) (*models.Consultation, error) {
+	now := time.Now().UTC()
+	_, err := r.db.Exec(`
+		INSERT INTO consultation_participants (consultation_id, user_id, notified_at, acknowledged_at, latest_stance)
+		VALUES ($1, $2, $3, $3, 'pendiente')
+		ON CONFLICT (consultation_id, user_id)
+		DO UPDATE SET acknowledged_at = COALESCE(consultation_participants.acknowledged_at, $3)
+	`, consultationID, userID, now)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = r.db.Exec(`UPDATE consultations SET updated_at = $1 WHERE id = $2`, now, consultationID)
+	return r.GetConsultationByID(consultationID)
+}
+
+func (r *PostgresFieldServiceRepository) RecordConsultationOpinion(op *models.ConsultationOpinion) (*models.ConsultationOpinion, *models.Consultation, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	var opID int64
+	err = tx.QueryRow(`
+		INSERT INTO consultation_opinions (consultation_id, author_id, stance, rationale, alternative_proposal, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6)
+		RETURNING id
+	`, op.ConsultationID, op.AuthorID, op.Stance, op.Rationale, op.AlternativeProposal, now).Scan(&opID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	_, err = tx.Exec(`
+		INSERT INTO consultation_participants (consultation_id, user_id, notified_at, acknowledged_at, latest_stance, last_responded_at)
+		VALUES ($1, $2, $3, $3, $4, $3)
+		ON CONFLICT (consultation_id, user_id)
+		DO UPDATE SET
+			acknowledged_at = COALESCE(consultation_participants.acknowledged_at, $3),
+			latest_stance = $4,
+			last_responded_at = $3
+	`, op.ConsultationID, op.AuthorID, now, op.Stance)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	_, err = tx.Exec(`UPDATE consultations SET updated_at = $1 WHERE id = $2`, now, op.ConsultationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+
+	updatedC, err := r.GetConsultationByID(op.ConsultationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	cpOp := *op
+	cpOp.ID = opID
+	cpOp.CreatedAt = now
+	for _, o := range updatedC.Opinions {
+		if o.ID == opID {
+			cpOp = o
+			break
+		}
+	}
+	return &cpOp, updatedC, nil
+}
+
+func (r *PostgresFieldServiceRepository) ResolveConsultation(consultationID int64, resolvedBy int64, resolutionNotes string, moveToPendingDecision bool) (*models.Consultation, *models.WorkOrder, error) {
+	c, err := r.GetConsultationByID(consultationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	wo, err := r.GetWorkOrderByID(c.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	now := time.Now().UTC()
+	_, err = r.db.Exec(`
+		UPDATE consultations
+		SET status = 'resolved', resolution_notes = $1, resolved_by = $2, resolved_at = $3, updated_at = $3
+		WHERE id = $4
+	`, strings.TrimSpace(resolutionNotes), resolvedBy, now, consultationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if moveToPendingDecision && wo.Status != "pendiente_decision" && models.CanTransitionWorkOrder(wo.Status, "pendiente_decision") {
+		_, _ = r.db.Exec(`UPDATE work_orders SET status = 'pendiente_decision', version = version + 1, updated_at = $1 WHERE id = $2`, now, wo.ID)
+	}
+	updatedC, err := r.GetConsultationByID(consultationID)
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return updatedC, updatedWO, nil
+}

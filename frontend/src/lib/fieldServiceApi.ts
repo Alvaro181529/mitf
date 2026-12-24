@@ -598,6 +598,7 @@ export async function fetchTicketDetail(
   pending_handoff?: WorkOrderAssignmentRecord | null
   escalations?: WorkOrderEscalationRecord[]
   sla_status?: TicketSLAStatus
+  consultations?: ConsultationRecord[]
 }> {
   const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
     cache: "no-store",
@@ -943,6 +944,173 @@ export async function fetchEscalations(
   const url = new URL(`${BASE_URL}/api/v1/escalations`)
   if (params?.mine) url.searchParams.set("mine", "true")
   if (params?.level) url.searchParams.set("level", params.level)
+  if (params?.status) url.searchParams.set("status", params.status)
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-27: Mesa Técnica (Consultas y Opiniones — AC03) ----------
+
+export type OpinionStance = "conforme" | "discrepancia" | "alternativa" | "pendiente"
+
+export interface ConsultationParticipantRecord {
+  id: number
+  consultation_id: number
+  user_id: number
+  user_name?: string
+  user_role?: string
+  notified_at: string
+  acknowledged_at?: string | null
+  latest_stance: OpinionStance | string
+  last_responded_at?: string | null
+}
+
+export interface ConsultationOpinionRecord {
+  id: number
+  consultation_id: number
+  author_id: number
+  author_name?: string
+  author_role?: string
+  stance: OpinionStance | string
+  rationale?: string
+  alternative_proposal?: string
+  created_at: string
+}
+
+export interface ConsultationSummaryRecord {
+  total_participants: number
+  acknowledged_count: number
+  conforme_count: number
+  discrepancia_count: number
+  alternativa_count: number
+  pending_count: number
+  is_expired: boolean
+  has_discrepancy: boolean
+  all_responded: boolean
+  silence_is_not_approval: boolean
+  read_is_not_approval: boolean
+}
+
+export interface ConsultationRecord {
+  id: number
+  work_order_id: number
+  work_order_code?: string
+  work_order_title?: string
+  created_by: number
+  created_by_name?: string
+  created_by_role?: string
+  question: string
+  proposal?: string
+  alternatives?: string[]
+  rationale?: string
+  risks?: string
+  evidence_attachment_ids?: string[]
+  due_at?: string | null
+  status: "open" | "resolved" | "closed" | string
+  resolution_notes?: string
+  resolved_by?: number | null
+  resolved_by_name?: string
+  resolved_at?: string | null
+  participants: ConsultationParticipantRecord[]
+  opinions: ConsultationOpinionRecord[]
+  summary: ConsultationSummaryRecord
+  created_at: string
+  updated_at: string
+}
+
+export async function createConsultation(
+  token: string,
+  ticketId: number,
+  payload: {
+    question: string
+    proposal?: string
+    alternatives?: string[]
+    rationale?: string
+    risks?: string
+    evidence_attachment_ids?: string[]
+    participant_user_ids?: number[]
+    due_at?: string
+  }
+): Promise<{
+  message: string
+  data: ConsultationRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/consultations`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function acknowledgeConsultation(
+  token: string,
+  consultationId: number
+): Promise<{
+  message: string
+  read_is_not_approval: boolean
+  data: ConsultationRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/consultations/${consultationId}/acknowledge`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function submitConsultationOpinion(
+  token: string,
+  consultationId: number,
+  payload: {
+    stance: OpinionStance
+    rationale?: string
+    alternative_proposal?: string
+  }
+): Promise<{
+  message: string
+  opinion: ConsultationOpinionRecord
+  consultation: ConsultationRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/consultations/${consultationId}/opinions`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function resolveConsultation(
+  token: string,
+  consultationId: number,
+  payload: {
+    resolution_notes: string
+    move_to_pending_decision?: boolean
+  }
+): Promise<{
+  message: string
+  data: ConsultationRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/consultations/${consultationId}/resolve`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchConsultations(
+  token: string,
+  params?: { work_order_id?: number; mine?: boolean; status?: string }
+): Promise<{ total: number; data: ConsultationRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/consultations`)
+  if (params?.work_order_id) url.searchParams.set("work_order_id", String(params.work_order_id))
+  if (params?.mine) url.searchParams.set("mine", "true")
   if (params?.status) url.searchParams.set("status", params.status)
   const res = await fetch(url.toString(), {
     cache: "no-store",

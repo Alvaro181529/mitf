@@ -649,6 +649,121 @@ type TicketSLAStatus struct {
 	SuspensionReason         string `json:"suspension_reason,omitempty"`
 }
 
+// ============================================================================
+// US-27: Mesa Técnica (Consultas y Opiniones — AC03, silencio ≠ aprobación)
+// ============================================================================
+
+// NormalizeOpinionStance valida las 4 posturas individuales de la Mesa Técnica SIGNA.
+func NormalizeOpinionStance(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "conforme", "discrepancia", "alternativa", "pendiente":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// ConsultationParticipant registra notificación, confirmación de lectura (separada de opinión/aprobación)
+// y última postura registrada del participante.
+type ConsultationParticipant struct {
+	ID              int64      `json:"id"`
+	ConsultationID  int64      `json:"consultation_id"`
+	UserID          int64      `json:"user_id"`
+	UserName        string     `json:"user_name,omitempty"`
+	UserRole        string     `json:"user_role,omitempty"`
+	NotifiedAt      time.Time  `json:"notified_at"`
+	AcknowledgedAt  *time.Time `json:"acknowledged_at,omitempty"`
+	LatestStance    string     `json:"latest_stance"` // pendiente, conforme, discrepancia, alternativa
+	LastRespondedAt *time.Time `json:"last_responded_at,omitempty"`
+}
+
+// ConsultationOpinion conserva de forma inmutable cada opinión individual con fecha y autor.
+type ConsultationOpinion struct {
+	ID                  int64     `json:"id"`
+	ConsultationID      int64     `json:"consultation_id"`
+	AuthorID            int64     `json:"author_id"`
+	AuthorName          string    `json:"author_name,omitempty"`
+	AuthorRole          string    `json:"author_role,omitempty"`
+	Stance              string    `json:"stance"` // conforme, discrepancia, alternativa, pendiente
+	Rationale           string    `json:"rationale,omitempty"`
+	AlternativeProposal string    `json:"alternative_proposal,omitempty"`
+	CreatedAt           time.Time `json:"created_at"`
+}
+
+// ConsultationSummary computa el estado agregado recordando explícitamente que lectura/silencio ≠ aprobación.
+type ConsultationSummary struct {
+	TotalParticipants    int  `json:"total_participants"`
+	AcknowledgedCount    int  `json:"acknowledged_count"`
+	ConformeCount        int  `json:"conforme_count"`
+	DiscrepanciaCount    int  `json:"discrepancia_count"`
+	AlternativaCount     int  `json:"alternativa_count"`
+	PendingCount         int  `json:"pending_count"`
+	IsExpired            bool `json:"is_expired"`
+	HasDiscrepancy       bool `json:"has_discrepancy"`
+	AllResponded         bool `json:"all_responded"`
+	SilenceIsNotApproval bool `json:"silence_is_not_approval"`
+	ReadIsNotApproval    bool `json:"read_is_not_approval"`
+}
+
+// Consultation representa una consulta abierta en la Mesa Técnica vinculada a una OT.
+type Consultation struct {
+	ID                    int64                     `json:"id"`
+	WorkOrderID           int64                     `json:"work_order_id"`
+	WorkOrderCode         string                    `json:"work_order_code,omitempty"`
+	WorkOrderTitle        string                    `json:"work_order_title,omitempty"`
+	CreatedBy             int64                     `json:"created_by"`
+	CreatedByName         string                    `json:"created_by_name,omitempty"`
+	CreatedByRole         string                    `json:"created_by_role,omitempty"`
+	Question              string                    `json:"question"`
+	Proposal              string                    `json:"proposal,omitempty"`
+	Alternatives          []string                  `json:"alternatives,omitempty"`
+	Rationale             string                    `json:"rationale,omitempty"`
+	Risks                 string                    `json:"risks,omitempty"`
+	EvidenceAttachmentIDs []string                  `json:"evidence_attachment_ids,omitempty"`
+	DueAt                 *time.Time                `json:"due_at,omitempty"`
+	Status                string                    `json:"status"` // open, resolved, closed
+	ResolutionNotes       string                    `json:"resolution_notes,omitempty"`
+	ResolvedBy            *int64                    `json:"resolved_by,omitempty"`
+	ResolvedByName        string                    `json:"resolved_by_name,omitempty"`
+	ResolvedAt            *time.Time                `json:"resolved_at,omitempty"`
+	Participants          []ConsultationParticipant `json:"participants"`
+	Opinions              []ConsultationOpinion     `json:"opinions"`
+	Summary               ConsultationSummary       `json:"summary"`
+	CreatedAt             time.Time                 `json:"created_at"`
+	UpdatedAt             time.Time                 `json:"updated_at"`
+}
+
+// ComputeConsultationSummary garantiza que el silencio o confirmación de lectura nunca cuenten como aprobación.
+func ComputeConsultationSummary(c *Consultation, now time.Time) ConsultationSummary {
+	s := ConsultationSummary{
+		TotalParticipants:    len(c.Participants),
+		SilenceIsNotApproval: true,
+		ReadIsNotApproval:    true,
+	}
+	if c.DueAt != nil && now.After(*c.DueAt) && c.Status == "open" {
+		s.IsExpired = true
+	}
+	for _, p := range c.Participants {
+		if p.AcknowledgedAt != nil {
+			s.AcknowledgedCount++
+		}
+		switch strings.ToLower(strings.TrimSpace(p.LatestStance)) {
+		case "conforme":
+			s.ConformeCount++
+		case "discrepancia":
+			s.DiscrepanciaCount++
+			s.HasDiscrepancy = true
+		case "alternativa":
+			s.AlternativaCount++
+			s.HasDiscrepancy = true
+		default:
+			s.PendingCount++
+		}
+	}
+	s.AllResponded = s.TotalParticipants > 0 && s.PendingCount == 0
+	return s
+}
+
 func NormalizeInterventionType(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":

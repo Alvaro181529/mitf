@@ -208,6 +208,53 @@ const FieldServiceMigrationSQL = `
 	CREATE INDEX IF NOT EXISTS idx_escalation_alerts_wo ON escalation_alerts(work_order_id);
 
 	-- =====================================================================
+	-- US-27: Mesa Técnica — Consultas, Confirmación de Lectura y Opiniones
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS consultations (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		question TEXT NOT NULL,
+		proposal TEXT DEFAULT '',
+		alternatives_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+		rationale TEXT DEFAULT '',
+		risks TEXT DEFAULT '',
+		evidence_attachment_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+		due_at TIMESTAMP WITH TIME ZONE,
+		status VARCHAR(30) NOT NULL DEFAULT 'open',
+		resolution_notes TEXT DEFAULT '',
+		resolved_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		resolved_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_consultations_wo ON consultations(work_order_id);
+	CREATE INDEX IF NOT EXISTS idx_consultations_status ON consultations(status);
+
+	CREATE TABLE IF NOT EXISTS consultation_participants (
+		id BIGSERIAL PRIMARY KEY,
+		consultation_id BIGINT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
+		user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		notified_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		acknowledged_at TIMESTAMP WITH TIME ZONE,
+		latest_stance VARCHAR(30) NOT NULL DEFAULT 'pendiente',
+		last_responded_at TIMESTAMP WITH TIME ZONE,
+		UNIQUE (consultation_id, user_id)
+	);
+	CREATE INDEX IF NOT EXISTS idx_consultation_participants_user ON consultation_participants(user_id);
+
+	CREATE TABLE IF NOT EXISTS consultation_opinions (
+		id BIGSERIAL PRIMARY KEY,
+		consultation_id BIGINT NOT NULL REFERENCES consultations(id) ON DELETE CASCADE,
+		author_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		stance VARCHAR(30) NOT NULL CHECK (stance IN ('conforme', 'discrepancia', 'alternativa', 'pendiente')),
+		rationale TEXT DEFAULT '',
+		alternative_proposal TEXT DEFAULT '',
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_consultation_opinions_consultation ON consultation_opinions(consultation_id);
+
+	-- =====================================================================
 	-- US-20: Almacenamiento Privado de Evidencias (attachments)
 	-- =====================================================================
 	CREATE TABLE IF NOT EXISTS attachments (

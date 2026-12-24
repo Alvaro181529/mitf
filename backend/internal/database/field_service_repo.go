@@ -118,6 +118,14 @@ type FieldServiceRepository interface {
 	CreateEscalationAlertIfNew(alert *models.EscalationAlert) (bool, *models.EscalationAlert, error)
 	ListEscalationAlerts(workOrderID *int64, limit int) ([]models.EscalationAlert, error)
 
+	// Mesa Técnica: Consultas y Opiniones (US-27 / AC03)
+	CreateConsultation(c *models.Consultation, participantUserIDs []int64, moveToReview bool) (*models.Consultation, *models.WorkOrder, error)
+	GetConsultationByID(id int64) (*models.Consultation, error)
+	ListConsultations(workOrderID *int64, participantUserID *int64, status string) ([]models.Consultation, error)
+	AcknowledgeConsultation(consultationID int64, userID int64) (*models.Consultation, error)
+	RecordConsultationOpinion(op *models.ConsultationOpinion) (*models.ConsultationOpinion, *models.Consultation, error)
+	ResolveConsultation(consultationID int64, resolvedBy int64, resolutionNotes string, moveToPendingDecision bool) (*models.Consultation, *models.WorkOrder, error)
+
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
 	GetAttachmentByID(id string) (*models.Attachment, error)
@@ -314,6 +322,9 @@ type MemoryFieldServiceRepository struct {
 	nextAssignID     int64
 	nextEscID        int64
 	nextAlertID      int64
+	nextConsultID    int64
+	nextPartID       int64
+	nextOpinionID    int64
 	nextAuditID      int64
 	users            map[int64]*models.User
 	sessions         map[string]*models.UserSession // key: tokenHash
@@ -324,6 +335,7 @@ type MemoryFieldServiceRepository struct {
 	policies         map[string]*models.EscalationPolicy   // key: P1..P4
 	escalations      map[int64]*models.WorkOrderEscalation // key: escalationID
 	escalationAlerts map[string]*models.EscalationAlert    // key: dedupKey
+	consultations    map[int64]*models.Consultation        // key: consultationID
 	attachments      map[string]*models.Attachment
 	auditEvents      []models.AuditEvent
 }
@@ -337,6 +349,9 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		nextAssignID:     1,
 		nextEscID:        1,
 		nextAlertID:      1,
+		nextConsultID:    1,
+		nextPartID:       1,
+		nextOpinionID:    1,
 		nextAuditID:      1,
 		users:            make(map[int64]*models.User),
 		sessions:         make(map[string]*models.UserSession),
@@ -347,6 +362,7 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		policies:         make(map[string]*models.EscalationPolicy),
 		escalations:      make(map[int64]*models.WorkOrderEscalation),
 		escalationAlerts: make(map[string]*models.EscalationAlert),
+		consultations:    make(map[int64]*models.Consultation),
 		attachments:      make(map[string]*models.Attachment),
 		auditEvents:      []models.AuditEvent{},
 	}
@@ -1525,6 +1541,265 @@ func (r *MemoryFieldServiceRepository) ListEscalationAlerts(workOrderID *int64, 
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// ---------- US-27: Mesa Técnica (Consultas y Opiniones) en Memoria ----------
+
+func (r *MemoryFieldServiceRepository) enrichConsultationLocked(c *models.Consultation) models.Consultation {
+	cp := *c
+	if wo, ok := r.workOrders[cp.WorkOrderID]; ok {
+		cp.WorkOrderCode = wo.Code
+		cp.WorkOrderTitle = wo.Title
+	}
+	if u, ok := r.users[cp.CreatedBy]; ok {
+		cp.CreatedByName = u.FullName
+		cp.CreatedByRole = string(u.Role)
+	}
+	if cp.ResolvedBy != nil {
+		if u, ok := r.users[*cp.ResolvedBy]; ok {
+			cp.ResolvedByName = u.FullName
+		}
+	}
+	if len(c.Alternatives) > 0 {
+		cp.Alternatives = append([]string(nil), c.Alternatives...)
+	} else {
+		cp.Alternatives = []string{}
+	}
+	if len(c.EvidenceAttachmentIDs) > 0 {
+		cp.EvidenceAttachmentIDs = append([]string(nil), c.EvidenceAttachmentIDs...)
+	} else {
+		cp.EvidenceAttachmentIDs = []string{}
+	}
+	parts := make([]models.ConsultationParticipant, len(c.Participants))
+	for i, p := range c.Participants {
+		pp := p
+		if u, ok := r.users[pp.UserID]; ok {
+			pp.UserName = u.FullName
+			pp.UserRole = string(u.Role)
+		}
+		parts[i] = pp
+	}
+	cp.Participants = parts
+
+	ops := make([]models.ConsultationOpinion, len(c.Opinions))
+	for i, o := range c.Opinions {
+		oo := o
+		if u, ok := r.users[oo.AuthorID]; ok {
+			oo.AuthorName = u.FullName
+			oo.AuthorRole = string(u.Role)
+		}
+		ops[i] = oo
+	}
+	cp.Opinions = ops
+	cp.Summary = models.ComputeConsultationSummary(&cp, time.Now().UTC())
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) CreateConsultation(c *models.Consultation, participantUserIDs []int64, moveToReview bool) (*models.Consultation, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wo, ok := r.workOrders[c.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cp := *c
+	cp.ID = r.nextConsultID
+	r.nextConsultID++
+	if cp.Status == "" {
+		cp.Status = "open"
+	}
+	cp.Alternatives = append([]string(nil), c.Alternatives...)
+	cp.EvidenceAttachmentIDs = append([]string(nil), c.EvidenceAttachmentIDs...)
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	cp.Opinions = []models.ConsultationOpinion{}
+
+	seen := make(map[int64]bool)
+	cp.Participants = make([]models.ConsultationParticipant, 0, len(participantUserIDs))
+	for _, uid := range participantUserIDs {
+		if uid <= 0 || seen[uid] {
+			continue
+		}
+		seen[uid] = true
+		cp.Participants = append(cp.Participants, models.ConsultationParticipant{
+			ID:             r.nextPartID,
+			ConsultationID: cp.ID,
+			UserID:         uid,
+			NotifiedAt:     now,
+			LatestStance:   "pendiente",
+		})
+		r.nextPartID++
+	}
+	r.consultations[cp.ID] = &cp
+
+	if moveToReview && wo.Status != "en_revision" && models.CanTransitionWorkOrder(wo.Status, "en_revision") {
+		wo.Status = "en_revision"
+		wo.Version++
+		wo.UpdatedAt = now
+	}
+
+	retC := r.enrichConsultationLocked(&cp)
+	retW := r.enrichWorkOrderLocked(wo)
+	return &retC, &retW, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetConsultationByID(id int64) (*models.Consultation, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	c, ok := r.consultations[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ret := r.enrichConsultationLocked(c)
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListConsultations(workOrderID *int64, participantUserID *int64, status string) ([]models.Consultation, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	st := strings.ToLower(strings.TrimSpace(status))
+	out := make([]models.Consultation, 0)
+	for _, c := range r.consultations {
+		if workOrderID != nil && c.WorkOrderID != *workOrderID {
+			continue
+		}
+		if st != "" && !strings.EqualFold(c.Status, st) {
+			continue
+		}
+		if participantUserID != nil {
+			matched := c.CreatedBy == *participantUserID
+			for _, p := range c.Participants {
+				if p.UserID == *participantUserID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
+		}
+		out = append(out, r.enrichConsultationLocked(c))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) AcknowledgeConsultation(consultationID int64, userID int64) (*models.Consultation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.consultations[consultationID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	found := false
+	for i := range c.Participants {
+		if c.Participants[i].UserID == userID {
+			if c.Participants[i].AcknowledgedAt == nil {
+				t := now
+				c.Participants[i].AcknowledgedAt = &t
+			}
+			// IMPORTANTE (US-27 / AC03): confirmar lectura NO cambia LatestStance ni aprueba.
+			found = true
+			break
+		}
+	}
+	if !found {
+		t := now
+		c.Participants = append(c.Participants, models.ConsultationParticipant{
+			ID:             r.nextPartID,
+			ConsultationID: c.ID,
+			UserID:         userID,
+			NotifiedAt:     now,
+			AcknowledgedAt: &t,
+			LatestStance:   "pendiente",
+		})
+		r.nextPartID++
+	}
+	c.UpdatedAt = now
+	ret := r.enrichConsultationLocked(c)
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) RecordConsultationOpinion(op *models.ConsultationOpinion) (*models.ConsultationOpinion, *models.Consultation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.consultations[op.ConsultationID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cpOp := *op
+	cpOp.ID = r.nextOpinionID
+	r.nextOpinionID++
+	cpOp.CreatedAt = now
+	if u, exists := r.users[cpOp.AuthorID]; exists {
+		cpOp.AuthorName = u.FullName
+		cpOp.AuthorRole = string(u.Role)
+	}
+	c.Opinions = append(c.Opinions, cpOp)
+
+	found := false
+	for i := range c.Participants {
+		if c.Participants[i].UserID == op.AuthorID {
+			if c.Participants[i].AcknowledgedAt == nil {
+				t := now
+				c.Participants[i].AcknowledgedAt = &t
+			}
+			c.Participants[i].LatestStance = cpOp.Stance
+			tResp := now
+			c.Participants[i].LastRespondedAt = &tResp
+			found = true
+			break
+		}
+	}
+	if !found {
+		t := now
+		tResp := now
+		c.Participants = append(c.Participants, models.ConsultationParticipant{
+			ID:              r.nextPartID,
+			ConsultationID:  c.ID,
+			UserID:          op.AuthorID,
+			NotifiedAt:      now,
+			AcknowledgedAt:  &t,
+			LatestStance:    cpOp.Stance,
+			LastRespondedAt: &tResp,
+		})
+		r.nextPartID++
+	}
+	c.UpdatedAt = now
+	retC := r.enrichConsultationLocked(c)
+	return &cpOp, &retC, nil
+}
+
+func (r *MemoryFieldServiceRepository) ResolveConsultation(consultationID int64, resolvedBy int64, resolutionNotes string, moveToPendingDecision bool) (*models.Consultation, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	c, ok := r.consultations[consultationID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	wo, ok := r.workOrders[c.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	c.Status = "resolved"
+	c.ResolutionNotes = strings.TrimSpace(resolutionNotes)
+	uid := resolvedBy
+	c.ResolvedBy = &uid
+	c.ResolvedAt = &now
+	c.UpdatedAt = now
+
+	if moveToPendingDecision && wo.Status != "pendiente_decision" && models.CanTransitionWorkOrder(wo.Status, "pendiente_decision") {
+		wo.Status = "pendiente_decision"
+		wo.Version++
+		wo.UpdatedAt = now
+	}
+	retC := r.enrichConsultationLocked(c)
+	retW := r.enrichWorkOrderLocked(wo)
+	return &retC, &retW, nil
 }
 
 func (r *MemoryFieldServiceRepository) RecordAuditEvent(ev *models.AuditEvent) error {

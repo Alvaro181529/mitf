@@ -8,6 +8,7 @@ import {
   WorkOrderAssignmentRecord,
   WorkOrderEscalationRecord,
   TicketSLAStatus,
+  ConsultationRecord,
   InterventionRecord,
   AttachmentRecord,
   AuthUser,
@@ -19,6 +20,7 @@ import { formatLocalDateTime, formatUTCReference, formatFileSize } from "@/lib/d
 import { InterventionComposer } from "@/components/field/InterventionComposer"
 import { TicketWorkflowAndHandoffPanel } from "@/components/field/TicketWorkflowAndHandoffPanel"
 import { TicketEscalationPanel } from "@/components/field/TicketEscalationPanel"
+import { TicketTechnicalTablePanel } from "@/components/field/TicketTechnicalTablePanel"
 import {
   ArrowLeft,
   AlertTriangle,
@@ -45,6 +47,7 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
     hasPermission("work_orders:assign") ||
     hasPermission("work_orders:intervene")
   const canEscalate = user?.role === "superadmin" || hasPermission("work_orders:escalate")
+  const canProposeConsultation = user?.role === "superadmin" || hasPermission("decisions:propose")
 
   const [ticket, setTicket] = useState<WorkOrderRecord | null>(null)
   const [interventions, setInterventions] = useState<InterventionRecord[]>([])
@@ -55,6 +58,7 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const [pendingHandoff, setPendingHandoff] = useState<WorkOrderAssignmentRecord | null>(null)
   const [escalations, setEscalations] = useState<WorkOrderEscalationRecord[]>([])
   const [slaStatus, setSlaStatus] = useState<TicketSLAStatus | null>(null)
+  const [consultations, setConsultations] = useState<ConsultationRecord[]>([])
   const [internalUsers, setInternalUsers] = useState<AuthUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -91,6 +95,7 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
       setPendingHandoff(res.pending_handoff || null)
       setEscalations(res.escalations || [])
       setSlaStatus(res.sla_status || null)
+      setConsultations(res.consultations || [])
       if (usersRes.data.length > 0) {
         setInternalUsers(usersRes.data.filter((u) => u.is_active && u.role !== "externo"))
       }
@@ -299,6 +304,20 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           escalations={escalations}
           slaStatus={slaStatus}
           canEscalate={canEscalate}
+          onRefresh={loadDetail}
+        />
+      )}
+
+      {/* US-27: Mesa Técnica (Consultas y Opiniones — Lectura separada de aprobación) */}
+      {token && user && (
+        <TicketTechnicalTablePanel
+          token={token}
+          currentUser={user}
+          ticket={ticket}
+          attachments={attachments}
+          consultations={consultations}
+          internalUsers={internalUsers}
+          canPropose={canProposeConsultation}
           onRefresh={loadDetail}
         />
       )}

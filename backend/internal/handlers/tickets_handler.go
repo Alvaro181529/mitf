@@ -207,6 +207,23 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// US-27: Mesa Técnica (Consultas y Opiniones) sobre la OT
+	if len(parts) == 2 && (parts[1] == "consultations" || parts[1] == "consultas") {
+		switch r.Method {
+		case http.MethodGet:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.listTicketConsultations(w, r, id)
+			})(w, r)
+		case http.MethodPost:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.createTicketConsultation(w, r, id)
+			})(w, r)
+		default:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
+		}
+		return
+	}
+
 	sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Ruta de tickets no encontrada"})
 }
 
@@ -632,6 +649,14 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 	}
 	slaStatus, _ := computeTicketSLAWithAnchor(wo, interventions, allEscs, h.loadPoliciesMap(), time.Now().UTC())
 
+	// US-27: Consultas de Mesa Técnica (ocultas para cuentas externas)
+	consultations := []models.Consultation{}
+	if ac.User.Role != models.RoleExterno {
+		if list, err := h.repo.ListConsultations(&woID, nil, ""); err == nil && list != nil {
+			consultations = list
+		}
+	}
+
 	sendJSON(w, http.StatusOK, map[string]interface{}{
 		"data":                wo,
 		"interventions":       interventions,
@@ -642,6 +667,7 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		"pending_handoff":     pendingHandoff,
 		"escalations":         visibleEscs,
 		"sla_status":          slaStatus,
+		"consultations":       consultations,
 	})
 }
 
