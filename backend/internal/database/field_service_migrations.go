@@ -136,6 +136,31 @@ const FieldServiceMigrationSQL = `
 	CREATE INDEX IF NOT EXISTS idx_interventions_created_at ON interventions(created_at DESC);
 
 	-- =====================================================================
+	-- US-25: Asignaciones y Relevos Formales con Aceptación Explícita
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS work_order_assignments (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		action_type VARCHAR(30) NOT NULL DEFAULT 'handoff',
+		from_primary_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		to_primary_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		backup_assignee_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		requested_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		status VARCHAR(30) NOT NULL DEFAULT 'pending',
+		handoff_notes TEXT DEFAULT '',
+		pending_tools TEXT DEFAULT '',
+		equipment_conditions TEXT DEFAULT '',
+		safety_restrictions TEXT DEFAULT '',
+		response_notes TEXT DEFAULT '',
+		responded_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		responded_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_wo_assignments_wo ON work_order_assignments(work_order_id);
+	CREATE INDEX IF NOT EXISTS idx_wo_assignments_status ON work_order_assignments(status);
+	CREATE INDEX IF NOT EXISTS idx_wo_assignments_to_primary ON work_order_assignments(to_primary_id);
+
+	-- =====================================================================
 	-- US-20: Almacenamiento Privado de Evidencias (attachments)
 	-- =====================================================================
 	CREATE TABLE IF NOT EXISTS attachments (

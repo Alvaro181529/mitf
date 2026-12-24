@@ -93,11 +93,19 @@ type FieldServiceRepository interface {
 	UpdateWorkOrder(id int64, expectedVersion int, patch *models.WorkOrder) (*models.WorkOrder, error)
 	IsExternalUserAssignedToWorkOrder(workOrderID int64, userID int64) (bool, error)
 
-	// Intervenciones / avances rápidos (US-21, US-22, US-23)
+	// Intervenciones / avances rápidos (US-21, US-22, US-23, US-24)
 	CreateIntervention(iv *models.Intervention, newTicketStatus string, attachmentIDs []string) (*models.Intervention, *models.WorkOrder, error)
 	GetInterventionByIdempotencyKey(key string) (*models.Intervention, error)
 	ListInterventionsByWorkOrder(workOrderID int64) ([]models.Intervention, error)
 	ListRecentInterventions(restrictExternalUID *int64, limit int) ([]models.Intervention, error)
+	HasVerificationIntervention(workOrderID int64) (bool, error)
+
+	// Asignaciones y relevos formales (US-25 / AC02)
+	CreateAssignment(a *models.WorkOrderAssignment) (*models.WorkOrderAssignment, error)
+	GetAssignmentByID(id int64) (*models.WorkOrderAssignment, error)
+	GetPendingHandoffByWorkOrder(workOrderID int64) (*models.WorkOrderAssignment, error)
+	ListAssignmentsByWorkOrder(workOrderID int64) ([]models.WorkOrderAssignment, error)
+	ResolveAssignment(id int64, status string, respondedBy int64, responseNotes string, applyToWorkOrder bool, expectedWOVersion int) (*models.WorkOrderAssignment, *models.WorkOrder, error)
 
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
@@ -288,18 +296,20 @@ func DefaultSeedAssets() []models.Asset {
 
 type MemoryFieldServiceRepository struct {
 	mu            sync.RWMutex
-	nextUserID    int64
-	nextAssetID   int64
-	nextWOID      int64
-	nextIntID     int64
-	nextAuditID   int64
-	users         map[int64]*models.User
-	sessions      map[string]*models.UserSession // key: tokenHash
-	assets        map[int64]*models.Asset
-	workOrders    map[int64]*models.WorkOrder
-	interventions map[int64][]*models.Intervention // key: workOrderID
-	attachments   map[string]*models.Attachment
-	auditEvents   []models.AuditEvent
+	nextUserID       int64
+	nextAssetID      int64
+	nextWOID         int64
+	nextIntID        int64
+	nextAssignID     int64
+	nextAuditID      int64
+	users            map[int64]*models.User
+	sessions         map[string]*models.UserSession // key: tokenHash
+	assets           map[int64]*models.Asset
+	workOrders       map[int64]*models.WorkOrder
+	interventions    map[int64][]*models.Intervention        // key: workOrderID
+	assignments      map[int64]*models.WorkOrderAssignment   // key: assignmentID
+	attachments      map[string]*models.Attachment
+	auditEvents      []models.AuditEvent
 }
 
 func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
@@ -308,12 +318,14 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		nextAssetID:   1,
 		nextWOID:      1,
 		nextIntID:     1,
+		nextAssignID:  1,
 		nextAuditID:   1,
 		users:         make(map[int64]*models.User),
 		sessions:      make(map[string]*models.UserSession),
 		assets:        make(map[int64]*models.Asset),
 		workOrders:    make(map[int64]*models.WorkOrder),
 		interventions: make(map[int64][]*models.Intervention),
+		assignments:   make(map[int64]*models.WorkOrderAssignment),
 		attachments:   make(map[string]*models.Attachment),
 		auditEvents:   []models.AuditEvent{},
 	}
@@ -1124,6 +1136,152 @@ func (r *MemoryFieldServiceRepository) SetAttachmentExternalSharing(id string, s
 	a.SharedWithExternal = shared
 	cp := *a
 	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) HasVerificationIntervention(workOrderID int64) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, iv := range r.interventions[workOrderID] {
+		if strings.EqualFold(iv.Type, "verificacion") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *MemoryFieldServiceRepository) enrichAssignmentLocked(a *models.WorkOrderAssignment) models.WorkOrderAssignment {
+	cp := *a
+	if cp.FromPrimaryID != nil {
+		if u, ok := r.users[*cp.FromPrimaryID]; ok {
+			cp.FromPrimaryName = u.FullName
+		}
+	}
+	if u, ok := r.users[cp.ToPrimaryID]; ok {
+		cp.ToPrimaryName = u.FullName
+	}
+	if cp.BackupAssigneeID != nil {
+		if u, ok := r.users[*cp.BackupAssigneeID]; ok {
+			cp.BackupAssigneeName = u.FullName
+		}
+	}
+	if u, ok := r.users[cp.RequestedBy]; ok {
+		cp.RequestedByName = u.FullName
+	}
+	if cp.RespondedBy != nil {
+		if u, ok := r.users[*cp.RespondedBy]; ok {
+			cp.RespondedByName = u.FullName
+		}
+	}
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) CreateAssignment(a *models.WorkOrderAssignment) (*models.WorkOrderAssignment, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.workOrders[a.WorkOrderID]; !ok {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cp := *a
+	cp.ID = r.nextAssignID
+	r.nextAssignID++
+	cp.CreatedAt = now
+	if cp.Status == "" {
+		cp.Status = "pending"
+	}
+	r.assignments[cp.ID] = &cp
+	ret := r.enrichAssignmentLocked(&cp)
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetAssignmentByID(id int64) (*models.WorkOrderAssignment, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	a, ok := r.assignments[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	cp := r.enrichAssignmentLocked(a)
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetPendingHandoffByWorkOrder(workOrderID int64) (*models.WorkOrderAssignment, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var latest *models.WorkOrderAssignment
+	for _, a := range r.assignments {
+		if a.WorkOrderID == workOrderID && a.Status == "pending" {
+			if latest == nil || a.ID > latest.ID {
+				latest = a
+			}
+		}
+	}
+	if latest == nil {
+		return nil, ErrNotFound
+	}
+	cp := r.enrichAssignmentLocked(latest)
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListAssignmentsByWorkOrder(workOrderID int64) ([]models.WorkOrderAssignment, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]models.WorkOrderAssignment, 0)
+	for _, a := range r.assignments {
+		if a.WorkOrderID == workOrderID {
+			out = append(out, r.enrichAssignmentLocked(a))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) ResolveAssignment(id int64, status string, respondedBy int64, responseNotes string, applyToWorkOrder bool, expectedWOVersion int) (*models.WorkOrderAssignment, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.assignments[id]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	wo, ok := r.workOrders[a.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	if expectedWOVersion > 0 && wo.Version != expectedWOVersion {
+		return nil, nil, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedWOVersion, wo.Version)
+	}
+	now := time.Now().UTC()
+	a.Status = status
+	a.ResponseNotes = strings.TrimSpace(responseNotes)
+	uid := respondedBy
+	a.RespondedBy = &uid
+	a.RespondedAt = &now
+
+	if applyToWorkOrder {
+		newPrimary := a.ToPrimaryID
+		wo.PrimaryAssigneeID = &newPrimary
+		if a.BackupAssigneeID != nil && *a.BackupAssigneeID > 0 {
+			b := *a.BackupAssigneeID
+			wo.BackupAssigneeID = &b
+		} else if wo.BackupAssigneeID != nil && *wo.BackupAssigneeID == newPrimary {
+			// Evitar que el nuevo titular quede duplicado como respaldo
+			if a.FromPrimaryID != nil && *a.FromPrimaryID != newPrimary {
+				prev := *a.FromPrimaryID
+				wo.BackupAssigneeID = &prev
+			} else {
+				wo.BackupAssigneeID = nil
+			}
+		}
+		if wo.Status == "recibida" {
+			wo.Status = "asignada"
+		}
+		wo.Version++
+		wo.UpdatedAt = now
+	}
+
+	retA := r.enrichAssignmentLocked(a)
+	retWO := r.enrichWorkOrderLocked(wo)
+	return &retA, &retWO, nil
 }
 
 func (r *MemoryFieldServiceRepository) RecordAuditEvent(ev *models.AuditEvent) error {

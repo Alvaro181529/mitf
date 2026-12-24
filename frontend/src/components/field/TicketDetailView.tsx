@@ -5,17 +5,17 @@ import Link from "next/link"
 import { useAuth } from "@/context/AuthContext"
 import {
   WorkOrderRecord,
-  WorkOrderPriority,
+  WorkOrderAssignmentRecord,
   InterventionRecord,
   AttachmentRecord,
   AuthUser,
   fetchTicketDetail,
   fetchUsers,
-  updateTicket,
   downloadAttachmentBlob,
 } from "@/lib/fieldServiceApi"
 import { formatLocalDateTime, formatUTCReference, formatFileSize } from "@/lib/datetime"
 import { InterventionComposer } from "@/components/field/InterventionComposer"
+import { TicketWorkflowAndHandoffPanel } from "@/components/field/TicketWorkflowAndHandoffPanel"
 import {
   ArrowLeft,
   AlertTriangle,
@@ -28,49 +28,31 @@ import {
   RefreshCw,
   FileText,
   X,
-  SlidersHorizontal,
-  Save,
-  CheckCircle2,
 } from "lucide-react"
-
-const STATUS_OPTIONS = [
-  { value: "recibida", label: "Recibida" },
-  { value: "asignada", label: "Asignada" },
-  { value: "en_diagnostico", label: "En diagnóstico" },
-  { value: "en_revision", label: "En revisión" },
-  { value: "escalada", label: "Escalada" },
-  { value: "pendiente_decision", label: "Pendiente de decisión" },
-  { value: "en_ejecucion", label: "En ejecución" },
-  { value: "en_verificacion", label: "En verificación" },
-  { value: "cerrada", label: "Cerrada" },
-  { value: "reabierta", label: "Reabierta" },
-]
 
 export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const { token, user, hasPermission } = useAuth()
   const canIntervene = user?.role === "superadmin" || hasPermission("work_orders:intervene")
-  const canUpdateStatus =
+  const canTransition =
     user?.role === "superadmin" ||
     hasPermission("work_orders:assign") ||
     hasPermission("work_orders:intervene")
-  const canReassign = user?.role === "superadmin" || hasPermission("work_orders:assign")
+  const canAssignOrHandoff =
+    user?.role === "superadmin" ||
+    hasPermission("work_orders:assign") ||
+    hasPermission("work_orders:intervene")
 
   const [ticket, setTicket] = useState<WorkOrderRecord | null>(null)
   const [interventions, setInterventions] = useState<InterventionRecord[]>([])
   const [attachments, setAttachments] = useState<AttachmentRecord[]>([])
+  const [allowedTransitions, setAllowedTransitions] = useState<string[]>([])
+  const [hasVerification, setHasVerification] = useState(false)
+  const [assignments, setAssignments] = useState<WorkOrderAssignmentRecord[]>([])
+  const [pendingHandoff, setPendingHandoff] = useState<WorkOrderAssignmentRecord | null>(null)
   const [internalUsers, setInternalUsers] = useState<AuthUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [statusFeedback, setStatusFeedback] = useState<string | null>(null)
 
-  // Controles de seguimiento (PATCH con control de versión optimista)
-  const [editStatus, setEditStatus] = useState("")
-  const [editPriority, setEditPriority] = useState<WorkOrderPriority>("P2")
-  const [editPrimaryId, setEditPrimaryId] = useState("")
-  const [editBackupId, setEditBackupId] = useState("")
-  const [savingTracking, setSavingTracking] = useState(false)
-
-  // Modal de previsualización autenticada de fotos (sin URLs públicas directas)
   const [previewModal, setPreviewModal] = useState<{
     name: string
     sha256: string
@@ -89,17 +71,18 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
     setLoading(true)
     setError(null)
     try {
+      const canReadUsers = user?.role === "superadmin" || hasPermission("users:read")
       const [res, usersRes] = await Promise.all([
         fetchTicketDetail(token, ticketId),
-        canReassign ? fetchUsers(token).catch(() => ({ total: 0, data: [] })) : Promise.resolve({ total: 0, data: [] }),
+        canReadUsers ? fetchUsers(token).catch(() => ({ total: 0, data: [] })) : Promise.resolve({ total: 0, data: [] }),
       ])
       setTicket(res.data)
-      setEditStatus(res.data.status)
-      setEditPriority((res.data.priority as WorkOrderPriority) || "P2")
-      setEditPrimaryId(res.data.primary_assignee_id ? String(res.data.primary_assignee_id) : "")
-      setEditBackupId(res.data.backup_assignee_id ? String(res.data.backup_assignee_id) : "")
       setInterventions(res.interventions || [])
       setAttachments(res.attachments || [])
+      setAllowedTransitions(res.allowed_transitions || [])
+      setHasVerification(Boolean(res.has_verification))
+      setAssignments(res.assignments || [])
+      setPendingHandoff(res.pending_handoff || null)
       if (usersRes.data.length > 0) {
         setInternalUsers(usersRes.data.filter((u) => u.is_active && u.role !== "externo"))
       }
@@ -108,39 +91,7 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
     } finally {
       setLoading(false)
     }
-  }, [token, ticketId, canReassign])
-
-  const handleSaveTracking = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!token || !ticket) return
-    if (editPrimaryId && editBackupId && editPrimaryId === editBackupId) {
-      setError("El responsable principal (titular) y el respaldo deben ser personas distintas.")
-      return
-    }
-    setSavingTracking(true)
-    setError(null)
-    setStatusFeedback(null)
-    try {
-      const res = await updateTicket(token, ticket.id, {
-        version: ticket.version,
-        status: editStatus,
-        priority: editPriority,
-        ...(canReassign
-          ? {
-              primary_assignee_id: editPrimaryId ? Number(editPrimaryId) : 0,
-              backup_assignee_id: editBackupId ? Number(editBackupId) : 0,
-            }
-          : {}),
-      })
-      setTicket(res.data)
-      setStatusFeedback(`Seguimiento actualizado (v${res.data.version} · estado: ${res.data.status}).`)
-      await loadDetail()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Error actualizando el seguimiento de la OT")
-    } finally {
-      setSavingTracking(false)
-    }
-  }
+  }, [token, ticketId, user, hasPermission])
 
   useEffect(() => {
     let active = true
@@ -258,7 +209,10 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
             <p className="font-semibold text-slate-200 mt-0.5">
               {ticket.modality} · {ticket.manufacturer} {ticket.model}
             </p>
-            <p className="text-slate-400">{ticket.site}</p>
+            <p className="text-slate-400">
+              {ticket.client_name ? `${ticket.client_name} · ` : ""}
+              {ticket.site}
+            </p>
             {ticket.asset_code && <p className="font-mono text-[11px] text-cyan-300 mt-0.5">{ticket.asset_code}</p>}
           </div>
 
@@ -309,103 +263,25 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           {error}
         </div>
       )}
-      {statusFeedback && (
-        <div className="rounded-xl border border-emerald-800/70 bg-emerald-950/60 p-3 text-xs text-emerald-200 flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{statusFeedback}</span>
-        </div>
+
+      {/* US-24 + US-25: Máquina de 10 Estados y Relevo Formal con Aceptación Explícita */}
+      {token && user && (
+        <TicketWorkflowAndHandoffPanel
+          token={token}
+          currentUser={user}
+          ticket={ticket}
+          allowedTransitions={allowedTransitions}
+          hasVerification={hasVerification}
+          assignments={assignments}
+          pendingHandoff={pendingHandoff}
+          internalUsers={internalUsers}
+          canTransition={canTransition}
+          canAssignOrHandoff={canAssignOrHandoff}
+          onRefresh={loadDetail}
+        />
       )}
 
-      {/* Panel de Seguimiento Rápido (Estado, Prioridad y Responsables con Optimistic Locking) */}
-      {canUpdateStatus && (
-        <form
-          onSubmit={handleSaveTracking}
-          className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 space-y-3"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-xs sm:text-sm font-bold text-slate-100 flex items-center gap-1.5">
-              <SlidersHorizontal className="w-4 h-4 text-cyan-400" />
-              Seguimiento de Estado y Responsables
-            </h2>
-            <span className="text-[10px] font-mono text-slate-400">Control de versión v{ticket.version}</span>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Estado operativo OT</label>
-              <select
-                value={editStatus}
-                onChange={(e) => setEditStatus(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-              >
-                {STATUS_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-400 mb-1">Prioridad</label>
-              <select
-                value={editPriority}
-                onChange={(e) => setEditPriority(e.target.value as WorkOrderPriority)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-              >
-                <option value="P1">P1 Crítica</option>
-                <option value="P2">P2 Alta</option>
-                <option value="P3">P3 Media</option>
-                <option value="P4">P4 Baja</option>
-              </select>
-            </div>
-            {canReassign && (
-              <>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Titular</label>
-                  <select
-                    value={editPrimaryId}
-                    onChange={(e) => setEditPrimaryId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-                  >
-                    <option value="">— Sin asignar —</option>
-                    {internalUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] text-slate-400 mb-1">Respaldo (≠ titular)</label>
-                  <select
-                    value={editBackupId}
-                    onChange={(e) => setEditBackupId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-500"
-                  >
-                    <option value="">— Opcional —</option>
-                    {internalUsers.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.full_name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </>
-            )}
-          </div>
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={savingTracking}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-cyan-700 text-slate-100 text-xs font-semibold border border-slate-700 transition-colors disabled:opacity-50"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingTracking ? "Guardando..." : "Actualizar Seguimiento"}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Compositor US-23: Cámara/Galería/Logs + Previsualización + Progreso + Reintento */}
+      {/* Compositor US-23: Cámara/Galería/Logs + Previsualización + Progreso + Reintento + Verificación AC06 */}
       {canIntervene && token && (
         <InterventionComposer
           token={token}
@@ -420,7 +296,6 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
 
       {/* Evidencias privadas vinculadas + Línea de tiempo */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Línea de tiempo (2 cols) */}
         <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-3">
           <h3 className="text-sm font-bold text-slate-100">
             Bitácora e Intervenciones ({interventions.length})
@@ -525,7 +400,6 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           )}
         </div>
 
-        {/* Evidencias privadas de toda la OT (1 col) */}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 sm:p-5 space-y-3">
           <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
             <Paperclip className="w-4 h-4 text-cyan-400" /> Evidencias de la OT ({attachments.length})
@@ -578,7 +452,6 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
         </div>
       </div>
 
-      {/* Lightbox de previsualización autenticada */}
       {previewModal && (
         <div
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4"

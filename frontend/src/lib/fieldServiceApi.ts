@@ -452,6 +452,30 @@ export interface WorkOrderSummaryRecord {
   by_priority: Record<string, number>
 }
 
+export interface WorkOrderAssignmentRecord {
+  id: number
+  work_order_id: number
+  action_type: "assign" | "handoff" | string
+  from_primary_id?: number | null
+  from_primary_name?: string
+  to_primary_id: number
+  to_primary_name?: string
+  backup_assignee_id?: number | null
+  backup_assignee_name?: string
+  requested_by: number
+  requested_by_name?: string
+  status: "pending" | "accepted" | "rejected" | "cancelled" | "applied" | string
+  handoff_notes?: string
+  pending_tools?: string
+  equipment_conditions?: string
+  safety_restrictions?: string
+  response_notes?: string
+  responded_by?: number | null
+  responded_by_name?: string
+  responded_at?: string | null
+  created_at: string
+}
+
 export interface CreateTicketPayload {
   operation_uuid: string
   asset_id?: number
@@ -568,10 +592,63 @@ export async function fetchTicketDetail(
   data: WorkOrderRecord
   interventions: InterventionRecord[]
   attachments: AttachmentRecord[]
+  allowed_transitions?: string[]
+  has_verification?: boolean
+  assignments?: WorkOrderAssignmentRecord[]
+  pending_handoff?: WorkOrderAssignmentRecord | null
 }> {
   const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
     cache: "no-store",
     headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function transitionTicket(
+  token: string,
+  id: number,
+  payload: {
+    to_status: string
+    version: number
+    reason?: string
+  }
+): Promise<{
+  message: string
+  data: WorkOrderRecord
+  allowed_transitions: string[]
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}/transitions`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function submitAssignmentAction(
+  token: string,
+  ticketId: number,
+  payload: {
+    action: "assign" | "handoff" | "accept" | "reject" | "cancel"
+    assignment_id?: number
+    version?: number
+    to_primary_id?: number
+    backup_assignee_id?: number | null
+    handoff_notes?: string
+    pending_tools?: string
+    equipment_conditions?: string
+    safety_restrictions?: string
+    response_notes?: string
+  }
+): Promise<{
+  message: string
+  data: WorkOrderAssignmentRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/assignments`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
   })
   return parseJsonOrThrow(res)
 }

@@ -56,6 +56,7 @@ const INTERVENTION_TYPES: {
   { value: "accion", label: "Acción", requiresEvidence: true, hint: "Requiere foto/log o justificación" },
   { value: "consulta", label: "Consulta", requiresEvidence: false, hint: "No bloquea por falta de foto" },
   { value: "conclusion", label: "Conclusión", requiresEvidence: false, hint: "Evidencia opcional" },
+  { value: "verificacion", label: "Verificación", requiresEvidence: true, hint: "Obligatoria para cerrar OT (AC06)" },
 ]
 
 function toLocalDateTimeInputValue(d: Date): string {
@@ -334,7 +335,7 @@ export function InterventionComposer({
             {selectedTypeMeta.hint}
           </span>
         </div>
-        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
+        <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
           {INTERVENTION_TYPES.map((t) => {
             const active = ivType === t.value
             return (

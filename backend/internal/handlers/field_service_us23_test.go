@@ -391,21 +391,34 @@ func TestManualTicketsAnyEquipmentAllActorsEndToEnd(t *testing.T) {
 		t.Fatalf("Manuel pasando OT a en_ejecucion esperaba 200, obtenido %d: %s", recPatchM.Code, recPatchM.Body.String())
 	}
 
-	// Jhonathan ejecuta acción con justificación y cierra a verificación -> cerrada
+	// Jhonathan ejecuta acción/verificación pasando a en_verificacion y luego cierra formalmente (AC06)
 	reqIvJ := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/interventions", strings.NewReader(`{
 		"operation_uuid":"multi-iv-jhon-3",
-		"type":"accion",
-		"description":"Se reajustó conector SMA y se completó prueba con 10 disparos sin pérdida.",
-		"result":"Enlace estable a -52 dBm",
+		"type":"verificacion",
+		"description":"Se reajustó conector SMA y se completó prueba de aceptación con 10 disparos sin pérdida.",
+		"result":"Enlace estable a -52 dBm verificado",
 		"evidence_justification":"Validado con monitor de consola junto al tecnólogo",
-		"new_status":"cerrada"
+		"new_status":"en_verificacion"
 	}`))
 	reqIvJ.Header.Set("Authorization", "Bearer "+tokens["jhonathan"])
 	reqIvJ.Header.Set("Content-Type", "application/json")
 	recIvJ := httptest.NewRecorder()
 	mux.ServeHTTP(recIvJ, reqIvJ)
 	if recIvJ.Code != http.StatusCreated {
-		t.Fatalf("Jhonathan cerrando OT esperaba 201, obtenido %d: %s", recIvJ.Code, recIvJ.Body.String())
+		t.Fatalf("Jhonathan pasando a en_verificacion esperaba 201, obtenido %d: %s", recIvJ.Code, recIvJ.Body.String())
+	}
+
+	reqClose := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/transitions", strings.NewReader(`{
+		"to_status":"cerrada",
+		"version":5,
+		"reason":"Verificación de aceptación documentada"
+	}`))
+	reqClose.Header.Set("Authorization", "Bearer "+tokens["jhonathan"])
+	reqClose.Header.Set("Content-Type", "application/json")
+	recClose := httptest.NewRecorder()
+	mux.ServeHTTP(recClose, reqClose)
+	if recClose.Code != http.StatusOK {
+		t.Fatalf("cierre tras verificación esperaba 200, obtenido %d: %s", recClose.Code, recClose.Body.String())
 	}
 
 	// Verificar historial completo visible desde el Super Admin (6 tickets totales + 3 avances multi-actor + estado cerrada)

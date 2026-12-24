@@ -89,6 +89,17 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
 				h.updateTicket(w, r, id)
 			})(w, r)
+		case http.MethodDelete:
+			// US-24 / AC07: auditoría inmutable sin borrado ordinario de OT
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				ac := GetAuthContext(r)
+				h.auth.recordAudit(r, ac.User, "work_order", strconv.FormatInt(id, 10), "delete_blocked", map[string]interface{}{
+					"reason": "sin borrado ordinario (US-24 / AC07)",
+				})
+				sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{
+					"error": "Las órdenes de trabajo son inmutables y no admiten borrado ordinario (US-24)",
+				})
+			})(w, r)
 		default:
 			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
 		}
@@ -105,9 +116,60 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 			h.auth.RequirePermission(models.PermWorkOrdersIntervene, func(w http.ResponseWriter, r *http.Request) {
 				h.createIntervention(w, r, id)
 			})(w, r)
+		case http.MethodDelete:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{
+				"error": "Las intervenciones de bitácora son inmutables y no admiten borrado ordinario",
+			})
 		default:
 			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
 		}
+		return
+	}
+
+	// US-24: Máquina de 10 estados (POST /api/v1/tickets/{id}/transitions o /cierre)
+	if len(parts) == 2 && (parts[1] == "transitions" || parts[1] == "cierre") {
+		if r.Method != http.MethodPost {
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Solo se permite POST en /transitions"})
+			return
+		}
+		forceClose := parts[1] == "cierre"
+		h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			h.transitionTicket(w, r, id, forceClose)
+		})(w, r)
+		return
+	}
+
+	// US-25: Asignación y Relevo formal con aceptación explícita (/assignments o /relevo)
+	if len(parts) == 2 && (parts[1] == "assignments" || parts[1] == "relevo") {
+		switch r.Method {
+		case http.MethodGet:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.listAssignments(w, r, id)
+			})(w, r)
+		case http.MethodPost:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.handleAssignmentAction(w, r, id, 0, "")
+			})(w, r)
+		default:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
+		}
+		return
+	}
+
+	if len(parts) == 4 && (parts[1] == "assignments" || parts[1] == "relevo") &&
+		(parts[3] == "accept" || parts[3] == "reject" || parts[3] == "cancel") {
+		if r.Method != http.MethodPost {
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Solo se permite POST"})
+			return
+		}
+		assignID, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || assignID <= 0 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "ID de relevo inválido"})
+			return
+		}
+		h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			h.handleAssignmentAction(w, r, id, assignID, parts[3])
+		})(w, r)
 		return
 	}
 
@@ -510,10 +572,24 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		atts = append(atts, a)
 	}
 
+	hasVerification, _ := h.repo.HasVerificationIntervention(id)
+	assignments, _ := h.repo.ListAssignmentsByWorkOrder(id)
+	if assignments == nil {
+		assignments = []models.WorkOrderAssignment{}
+	}
+	var pendingHandoff *models.WorkOrderAssignment
+	if p, err := h.repo.GetPendingHandoffByWorkOrder(id); err == nil {
+		pendingHandoff = p
+	}
+
 	sendJSON(w, http.StatusOK, map[string]interface{}{
-		"data":          wo,
-		"interventions": interventions,
-		"attachments":   atts,
+		"data":                wo,
+		"interventions":       interventions,
+		"attachments":         atts,
+		"allowed_transitions": models.AllowedTransitionsFrom(wo.Status),
+		"has_verification":    hasVerification,
+		"assignments":         assignments,
+		"pending_handoff":     pendingHandoff,
 	})
 }
 
@@ -525,11 +601,45 @@ type updateTicketRequest struct {
 	Priority           string `json:"priority"`
 	OperationalStatus  string `json:"operational_status"`
 	Status             string `json:"status"`
+	Reason             string `json:"reason"`
 	PrimaryAssigneeID  *int64 `json:"primary_assignee_id"`
 	BackupAssigneeID   *int64 `json:"backup_assignee_id"`
 	ExternalAssigneeID *int64 `json:"external_assignee_id"`
 	NextAction         string `json:"next_action"`
 	DueAt              string `json:"due_at"`
+}
+
+func (h *TicketsHandler) validateTransitionGuards(wo *models.WorkOrder, toStatus, reason string, effectivePrimary *int64) (int, map[string]interface{}) {
+	to := strings.ToLower(strings.TrimSpace(toStatus))
+	if !models.IsValidWorkOrderStatus(to) {
+		return http.StatusBadRequest, map[string]interface{}{"error": "Estado de OT inválido"}
+	}
+	if !models.CanTransitionWorkOrder(wo.Status, to) {
+		return http.StatusUnprocessableEntity, map[string]interface{}{
+			"error":               "Transición no permitida de '" + models.WorkOrderStatusLabel(wo.Status) + "' a '" + models.WorkOrderStatusLabel(to) + "'",
+			"current_status":      wo.Status,
+			"allowed_transitions": models.AllowedTransitionsFrom(wo.Status),
+		}
+	}
+	if to == "asignada" && effectivePrimary == nil {
+		return http.StatusUnprocessableEntity, map[string]interface{}{
+			"error": "No se puede pasar a 'Asignada' sin un responsable principal (titular)",
+		}
+	}
+	if to == "cerrada" {
+		hasVer, _ := h.repo.HasVerificationIntervention(wo.ID)
+		if !hasVer {
+			return http.StatusUnprocessableEntity, map[string]interface{}{
+				"error": "Cierre rechazado (AC06): debe registrar primero una intervención de tipo 'verificacion' con resultado y evidencia/justificación",
+			}
+		}
+	}
+	if to == "reabierta" && len(strings.TrimSpace(reason)) < 5 {
+		return http.StatusBadRequest, map[string]interface{}{
+			"error": "La reapertura de una OT cerrada requiere un motivo obligatorio (mín. 5 caracteres)",
+		}
+	}
+	return 0, nil
 }
 
 func (h *TicketsHandler) updateTicket(w http.ResponseWriter, r *http.Request, id int64) {
@@ -563,12 +673,8 @@ func (h *TicketsHandler) updateTicket(w http.ResponseWriter, r *http.Request, id
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Prioridad inválida: use P1, P2, P3 o P4"})
 		return
 	}
-	if req.Status != "" && !models.IsValidWorkOrderStatus(req.Status) {
-		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Estado de OT inválido"})
-		return
-	}
 
-	// Evaluar titular y respaldo resultantes para mantener la invariante titular != respaldo
+	// Evaluar titular y respaldo resultantes
 	finalPrimary := existing.PrimaryAssigneeID
 	if req.PrimaryAssigneeID != nil {
 		finalPrimary = cleanPositivePtr(req.PrimaryAssigneeID)
@@ -577,11 +683,31 @@ func (h *TicketsHandler) updateTicket(w http.ResponseWriter, r *http.Request, id
 	if req.BackupAssigneeID != nil {
 		finalBackup = cleanPositivePtr(req.BackupAssigneeID)
 	}
+
+	// US-25: si la OT ya tiene titular, el cambio de titular exige flujo de relevo con aceptación explícita
+	// (salvo excepción administrativa directa de superadmin / direccion)
+	changingExistingPrimary := existing.PrimaryAssigneeID != nil && req.PrimaryAssigneeID != nil &&
+		(finalPrimary == nil || *finalPrimary != *existing.PrimaryAssigneeID)
+	if changingExistingPrimary && ac.User.Role != models.RoleSuperAdmin && ac.User.Role != models.RoleDireccion {
+		sendJSON(w, http.StatusConflict, map[string]interface{}{
+			"error": "El cambio de titular requiere el flujo de relevo formal con aceptación explícita del nuevo responsable (POST /api/v1/tickets/{id}/assignments)",
+		})
+		return
+	}
+
 	if finalPrimary != nil && finalBackup != nil && *finalPrimary == *finalBackup {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
 			"error": "El responsable principal (titular) y el respaldo deben ser personas distintas",
 		})
 		return
+	}
+
+	// US-24: validar máquina de 10 estados y reglas de cierre/reapertura también en PATCH
+	if strings.TrimSpace(req.Status) != "" && !strings.EqualFold(strings.TrimSpace(req.Status), existing.Status) {
+		if errCode, errBody := h.validateTransitionGuards(existing, req.Status, req.Reason, finalPrimary); errCode != 0 {
+			sendJSON(w, errCode, errBody)
+			return
+		}
 	}
 
 	var dueAtPtr *time.Time
@@ -624,16 +750,458 @@ func (h *TicketsHandler) updateTicket(w http.ResponseWriter, r *http.Request, id
 
 	h.auth.recordAudit(r, ac.User, "work_order", strconv.FormatInt(updated.ID, 10), "update", map[string]interface{}{
 		"code":        updated.Code,
-		"status":      updated.Status,
+		"from_status": existing.Status,
+		"to_status":   updated.Status,
 		"priority":    updated.Priority,
 		"version":     updated.Version,
 		"next_action": updated.NextAction,
+		"reason":      strings.TrimSpace(req.Reason),
 	})
 
 	sendJSON(w, http.StatusOK, map[string]interface{}{
-		"message": "Orden de trabajo actualizada",
-		"data":    updated,
+		"message":             "Orden de trabajo actualizada",
+		"data":                updated,
+		"allowed_transitions": models.AllowedTransitionsFrom(updated.Status),
 	})
+}
+
+// POST /api/v1/tickets/{id}/transitions (US-24: máquina estricta de 10 estados + 409 Conflict + AC06)
+func (h *TicketsHandler) transitionTicket(w http.ResponseWriter, r *http.Request, id int64, forceClose bool) {
+	ac := GetAuthContext(r)
+	if !models.HasPermission(ac.User.Role, models.PermWorkOrdersAssign) &&
+		!models.HasPermission(ac.User.Role, models.PermWorkOrdersIntervene) {
+		sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Sin permiso para ejecutar transiciones de estado"})
+		return
+	}
+	existing, err := h.repo.GetWorkOrderByID(id)
+	if err != nil {
+		if errors.Is(err, database.ErrNotFound) {
+			sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Orden de trabajo no encontrada"})
+			return
+		}
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if !h.canAccessTicket(ac.User, existing) {
+		sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Acceso denegado a esta OT"})
+		return
+	}
+
+	var req struct {
+		ToStatus string `json:"to_status"`
+		Status   string `json:"status"`
+		Version  int    `json:"version"`
+		Reason   string `json:"reason"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "JSON de transición inválido"})
+		return
+	}
+	toStatus := strings.ToLower(strings.TrimSpace(req.ToStatus))
+	if toStatus == "" {
+		toStatus = strings.ToLower(strings.TrimSpace(req.Status))
+	}
+	if forceClose {
+		toStatus = "cerrada"
+	}
+	if req.Version <= 0 {
+		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+			"error":           "Debe enviar 'version' actual de la OT para control de concurrencia optimista",
+			"current_version": existing.Version,
+		})
+		return
+	}
+	if req.Version != existing.Version {
+		sendJSON(w, http.StatusConflict, map[string]interface{}{
+			"error":           "Conflicto de versión optimista: la OT fue modificada por otro usuario",
+			"current_version": existing.Version,
+		})
+		return
+	}
+
+	if errCode, errBody := h.validateTransitionGuards(existing, toStatus, req.Reason, existing.PrimaryAssigneeID); errCode != 0 {
+		sendJSON(w, errCode, errBody)
+		return
+	}
+
+	updated, err := h.repo.UpdateWorkOrder(id, req.Version, &models.WorkOrder{Status: toStatus})
+	if err != nil {
+		if errors.Is(err, database.ErrVersionConflict) {
+			sendJSON(w, http.StatusConflict, map[string]interface{}{
+				"error":           err.Error(),
+				"current_version": existing.Version,
+			})
+			return
+		}
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		return
+	}
+
+	auditData := map[string]interface{}{
+		"code":        updated.Code,
+		"from_status": existing.Status,
+		"to_status":   updated.Status,
+		"reason":      strings.TrimSpace(req.Reason),
+		"version":     updated.Version,
+	}
+	if existing.ClosedAt != nil && updated.Status == "reabierta" {
+		auditData["previous_closed_at"] = existing.ClosedAt.UTC().Format(time.RFC3339)
+	}
+	h.auth.recordAudit(r, ac.User, "work_order", strconv.FormatInt(updated.ID, 10), "transition", auditData)
+
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"message":             "Estado actualizado a " + models.WorkOrderStatusLabel(updated.Status),
+		"data":                updated,
+		"allowed_transitions": models.AllowedTransitionsFrom(updated.Status),
+	})
+}
+
+// GET /api/v1/tickets/{id}/assignments (US-25)
+func (h *TicketsHandler) listAssignments(w http.ResponseWriter, r *http.Request, workOrderID int64) {
+	ac := GetAuthContext(r)
+	wo, err := h.repo.GetWorkOrderByID(workOrderID)
+	if err != nil {
+		if errors.Is(err, database.ErrNotFound) {
+			sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Orden de trabajo no encontrada"})
+			return
+		}
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if !h.canAccessTicket(ac.User, wo) {
+		sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Acceso denegado a esta OT"})
+		return
+	}
+	list, err := h.repo.ListAssignmentsByWorkOrder(workOrderID)
+	if err != nil {
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	var pending *models.WorkOrderAssignment
+	if p, err := h.repo.GetPendingHandoffByWorkOrder(workOrderID); err == nil {
+		pending = p
+	}
+	sendJSON(w, http.StatusOK, map[string]interface{}{
+		"total":           len(list),
+		"data":            list,
+		"pending_handoff": pending,
+	})
+}
+
+// POST /api/v1/tickets/{id}/assignments (US-25 / AC02: assign, handoff, accept, reject, cancel)
+func (h *TicketsHandler) handleAssignmentAction(w http.ResponseWriter, r *http.Request, workOrderID int64, urlAssignID int64, forcedAction string) {
+	ac := GetAuthContext(r)
+	wo, err := h.repo.GetWorkOrderByID(workOrderID)
+	if err != nil {
+		if errors.Is(err, database.ErrNotFound) {
+			sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Orden de trabajo no encontrada"})
+			return
+		}
+		sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+		return
+	}
+	if !h.canAccessTicket(ac.User, wo) {
+		sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Acceso denegado a esta OT"})
+		return
+	}
+	if ac.User.Role == models.RoleExterno {
+		sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Los usuarios externos no pueden gestionar asignaciones ni relevos internos"})
+		return
+	}
+
+	var req struct {
+		Action              string `json:"action"` // assign, handoff, accept, reject, cancel
+		AssignmentID        int64  `json:"assignment_id"`
+		Version             int    `json:"version"`
+		ToPrimaryID         int64  `json:"to_primary_id"`
+		PrimaryAssigneeID   int64  `json:"primary_assignee_id"`
+		BackupAssigneeID    *int64 `json:"backup_assignee_id"`
+		HandoffNotes        string `json:"handoff_notes"`
+		PendingTools        string `json:"pending_tools"`
+		EquipmentConditions string `json:"equipment_conditions"`
+		SafetyRestrictions  string `json:"safety_restrictions"`
+		ResponseNotes       string `json:"response_notes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
+		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "JSON de asignación/relevo inválido"})
+		return
+	}
+
+	action := strings.ToLower(strings.TrimSpace(forcedAction))
+	if action == "" {
+		action = strings.ToLower(strings.TrimSpace(req.Action))
+	}
+	if action == "" {
+		if wo.PrimaryAssigneeID == nil {
+			action = "assign"
+		} else {
+			action = "handoff"
+		}
+	}
+
+	assignID := urlAssignID
+	if assignID <= 0 {
+		assignID = req.AssignmentID
+	}
+
+	switch action {
+	case "assign":
+		if !models.HasPermission(ac.User.Role, models.PermWorkOrdersAssign) {
+			sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Su rol no tiene permiso para asignar órdenes de trabajo"})
+			return
+		}
+		if wo.PrimaryAssigneeID != nil {
+			sendJSON(w, http.StatusConflict, map[string]interface{}{
+				"error": "La OT ya tiene un titular asignado; use action='handoff' para iniciar un relevo con aceptación explícita",
+			})
+			return
+		}
+		targetID := req.ToPrimaryID
+		if targetID <= 0 {
+			targetID = req.PrimaryAssigneeID
+		}
+		if targetID <= 0 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Debe indicar to_primary_id para asignar la OT"})
+			return
+		}
+		backupPtr := cleanPositivePtr(req.BackupAssigneeID)
+		if backupPtr != nil && *backupPtr == targetID {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"error": "El responsable principal (titular) y el respaldo deben ser personas distintas",
+			})
+			return
+		}
+		if u, err := h.repo.GetUserByID(targetID); err != nil || !u.IsActive || u.Role == models.RoleExterno {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Titular inválido o inactivo"})
+			return
+		}
+		if backupPtr != nil {
+			if u, err := h.repo.GetUserByID(*backupPtr); err != nil || !u.IsActive || u.Role == models.RoleExterno {
+				sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Respaldo inválido o inactivo"})
+				return
+			}
+		}
+
+		now := time.Now().UTC()
+		respBy := ac.User.ID
+		createdA, err := h.repo.CreateAssignment(&models.WorkOrderAssignment{
+			WorkOrderID:      workOrderID,
+			ActionType:       "assign",
+			ToPrimaryID:      targetID,
+			BackupAssigneeID: backupPtr,
+			RequestedBy:      ac.User.ID,
+			Status:           "applied",
+			HandoffNotes:     strings.TrimSpace(req.HandoffNotes),
+			RespondedBy:      &respBy,
+			RespondedAt:      &now,
+		})
+		if err != nil {
+			sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+			return
+		}
+		updatedA, updatedWO, err := h.repo.ResolveAssignment(createdA.ID, "applied", ac.User.ID, "Asignación inicial", true, req.Version)
+		if err != nil {
+			if errors.Is(err, database.ErrVersionConflict) {
+				sendJSON(w, http.StatusConflict, map[string]interface{}{"error": err.Error(), "current_version": wo.Version})
+				return
+			}
+			sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+			return
+		}
+		h.auth.recordAudit(r, ac.User, "work_order_assignment", strconv.FormatInt(updatedA.ID, 10), "assign", map[string]interface{}{
+			"work_order_id": workOrderID,
+			"to_primary_id": targetID,
+			"backup_id":     backupPtr,
+		})
+		sendJSON(w, http.StatusCreated, map[string]interface{}{
+			"message":    "Orden de trabajo asignada correctamente",
+			"data":       updatedA,
+			"work_order": updatedWO,
+		})
+		return
+
+	case "handoff":
+		if !models.HasPermission(ac.User.Role, models.PermWorkOrdersAssign) &&
+			(wo.PrimaryAssigneeID == nil || *wo.PrimaryAssigneeID != ac.User.ID) {
+			sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Solo el titular actual o un rol autorizado puede solicitar el relevo"})
+			return
+		}
+		if existingPending, err := h.repo.GetPendingHandoffByWorkOrder(workOrderID); err == nil && existingPending != nil {
+			sendJSON(w, http.StatusConflict, map[string]interface{}{
+				"error":           "Ya existe una solicitud de relevo pendiente para esta OT",
+				"pending_handoff": existingPending,
+			})
+			return
+		}
+		targetID := req.ToPrimaryID
+		if targetID <= 0 {
+			targetID = req.PrimaryAssigneeID
+		}
+		if targetID <= 0 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Debe indicar el nuevo responsable (to_primary_id)"})
+			return
+		}
+		if wo.PrimaryAssigneeID != nil && *wo.PrimaryAssigneeID == targetID {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "El nuevo responsable debe ser distinto al titular actual"})
+			return
+		}
+		backupPtr := cleanPositivePtr(req.BackupAssigneeID)
+		if backupPtr != nil && *backupPtr == targetID {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"error": "El nuevo responsable principal (titular) y el respaldo deben ser personas distintas",
+			})
+			return
+		}
+		if u, err := h.repo.GetUserByID(targetID); err != nil || !u.IsActive || u.Role == models.RoleExterno {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "El nuevo responsable propuesto no existe o está inactivo"})
+			return
+		}
+		if backupPtr != nil {
+			if u, err := h.repo.GetUserByID(*backupPtr); err != nil || !u.IsActive || u.Role == models.RoleExterno {
+				sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "El respaldo propuesto no existe o está inactivo"})
+				return
+			}
+		}
+		conds := strings.TrimSpace(req.EquipmentConditions)
+		notes := strings.TrimSpace(req.HandoffNotes)
+		if len(conds) < 5 && len(notes) < 5 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+				"error": "Antes de entregar el caso debe registrar las condiciones del equipo o notas de relevo (mín. 5 caracteres)",
+			})
+			return
+		}
+
+		createdHandoff, err := h.repo.CreateAssignment(&models.WorkOrderAssignment{
+			WorkOrderID:         workOrderID,
+			ActionType:          "handoff",
+			FromPrimaryID:       wo.PrimaryAssigneeID,
+			ToPrimaryID:         targetID,
+			BackupAssigneeID:    backupPtr,
+			RequestedBy:         ac.User.ID,
+			Status:              "pending",
+			HandoffNotes:        notes,
+			PendingTools:        strings.TrimSpace(req.PendingTools),
+			EquipmentConditions: conds,
+			SafetyRestrictions:  strings.TrimSpace(req.SafetyRestrictions),
+		})
+		if err != nil {
+			sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+			return
+		}
+		h.auth.recordAudit(r, ac.User, "work_order_assignment", strconv.FormatInt(createdHandoff.ID, 10), "request_handoff", map[string]interface{}{
+			"work_order_id":        workOrderID,
+			"from_primary_id":      wo.PrimaryAssigneeID,
+			"to_primary_id":        targetID,
+			"pending_tools":        createdHandoff.PendingTools,
+			"equipment_conditions": createdHandoff.EquipmentConditions,
+		})
+		sendJSON(w, http.StatusCreated, map[string]interface{}{
+			"message":    "Solicitud de relevo registrada; pendiente de aceptación explícita por " + createdHandoff.ToPrimaryName,
+			"data":       createdHandoff,
+			"work_order": wo, // El titular NO cambia hasta aceptación explícita
+		})
+		return
+
+	case "accept", "reject", "cancel":
+		var target *models.WorkOrderAssignment
+		if assignID > 0 {
+			target, err = h.repo.GetAssignmentByID(assignID)
+		} else {
+			target, err = h.repo.GetPendingHandoffByWorkOrder(workOrderID)
+		}
+		if err != nil || target == nil || target.WorkOrderID != workOrderID {
+			sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "No existe una solicitud de relevo pendiente para esta OT"})
+			return
+		}
+		if target.Status != "pending" {
+			sendJSON(w, http.StatusConflict, map[string]interface{}{"error": "La solicitud de relevo ya fue resuelta (" + target.Status + ")"})
+			return
+		}
+
+		switch action {
+		case "accept":
+			// Regla estricta US-25 / AC02: solo el nuevo titular propuesto (o excepción de Dirección/SuperAdmin) puede aceptar
+			isTargetUser := ac.User.ID == target.ToPrimaryID
+			isAdminOverride := ac.User.Role == models.RoleSuperAdmin || ac.User.Role == models.RoleDireccion
+			if !isTargetUser && !isAdminOverride {
+				sendJSON(w, http.StatusForbidden, map[string]interface{}{
+					"error": "Solo el nuevo responsable propuesto (" + target.ToPrimaryName + ") puede aceptar explícitamente este relevo",
+				})
+				return
+			}
+			updatedA, updatedWO, err := h.repo.ResolveAssignment(target.ID, "accepted", ac.User.ID, req.ResponseNotes, true, req.Version)
+			if err != nil {
+				if errors.Is(err, database.ErrVersionConflict) {
+					sendJSON(w, http.StatusConflict, map[string]interface{}{"error": err.Error(), "current_version": wo.Version})
+					return
+				}
+				sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+				return
+			}
+			h.auth.recordAudit(r, ac.User, "work_order_assignment", strconv.FormatInt(updatedA.ID, 10), "accept_handoff", map[string]interface{}{
+				"work_order_id":   workOrderID,
+				"from_primary_id": updatedA.FromPrimaryID,
+				"to_primary_id":   updatedA.ToPrimaryID,
+				"version":         updatedWO.Version,
+			})
+			sendJSON(w, http.StatusOK, map[string]interface{}{
+				"message":    "Relevo aceptado explícitamente; titularidad transferida conservando autoría histórica",
+				"data":       updatedA,
+				"work_order": updatedWO,
+			})
+			return
+
+		case "reject":
+			if ac.User.ID != target.ToPrimaryID && ac.User.Role != models.RoleSuperAdmin && ac.User.Role != models.RoleDireccion {
+				sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Solo el responsable propuesto puede rechazar el relevo"})
+				return
+			}
+			if len(strings.TrimSpace(req.ResponseNotes)) < 5 {
+				sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Debe indicar el motivo del rechazo del relevo (mín. 5 caracteres)"})
+				return
+			}
+			updatedA, updatedWO, err := h.repo.ResolveAssignment(target.ID, "rejected", ac.User.ID, req.ResponseNotes, false, 0)
+			if err != nil {
+				sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+				return
+			}
+			h.auth.recordAudit(r, ac.User, "work_order_assignment", strconv.FormatInt(updatedA.ID, 10), "reject_handoff", map[string]interface{}{
+				"work_order_id":  workOrderID,
+				"response_notes": updatedA.ResponseNotes,
+			})
+			sendJSON(w, http.StatusOK, map[string]interface{}{
+				"message":    "Relevo rechazado; el titular actual conserva la responsabilidad",
+				"data":       updatedA,
+				"work_order": updatedWO,
+			})
+			return
+
+		case "cancel":
+			if ac.User.ID != target.RequestedBy && ac.User.Role != models.RoleSuperAdmin && ac.User.Role != models.RoleDireccion {
+				sendJSON(w, http.StatusForbidden, map[string]interface{}{"error": "Solo quien solicitó el relevo o Dirección puede cancelarlo"})
+				return
+			}
+			updatedA, updatedWO, err := h.repo.ResolveAssignment(target.ID, "cancelled", ac.User.ID, req.ResponseNotes, false, 0)
+			if err != nil {
+				sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": err.Error()})
+				return
+			}
+			h.auth.recordAudit(r, ac.User, "work_order_assignment", strconv.FormatInt(updatedA.ID, 10), "cancel_handoff", map[string]interface{}{
+				"work_order_id": workOrderID,
+			})
+			sendJSON(w, http.StatusOK, map[string]interface{}{
+				"message":    "Solicitud de relevo cancelada",
+				"data":       updatedA,
+				"work_order": updatedWO,
+			})
+			return
+		}
+
+	default:
+		sendJSON(w, http.StatusBadRequest, map[string]interface{}{
+			"error": "Acción inválida: use assign, handoff, accept, reject o cancel",
+		})
+	}
 }
 
 func (h *TicketsHandler) listInterventions(w http.ResponseWriter, r *http.Request, workOrderID int64) {
@@ -789,16 +1357,33 @@ func (h *TicketsHandler) createIntervention(w http.ResponseWriter, r *http.Reque
 		nextDuePtr = &t
 	}
 
-	// Transición automática coherente con el flujo operativo SIGNA
+	// Transición coherente con la máquina estricta de 10 estados (US-24 / AC06)
 	nextStatus := strings.ToLower(strings.TrimSpace(req.NewStatus))
-	if nextStatus != "" && !models.IsValidWorkOrderStatus(nextStatus) {
-		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Estado destino de OT inválido"})
-		return
-	}
-	if nextStatus == "" {
-		if ivType == "consulta" && wo.Status != "cerrada" {
+	if nextStatus != "" && nextStatus != wo.Status {
+		if !models.IsValidWorkOrderStatus(nextStatus) {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Estado destino de OT inválido"})
+			return
+		}
+		if !models.CanTransitionWorkOrder(wo.Status, nextStatus) {
+			sendJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+				"error":               "Transición no permitida de '" + models.WorkOrderStatusLabel(wo.Status) + "' a '" + models.WorkOrderStatusLabel(nextStatus) + "'",
+				"allowed_transitions": models.AllowedTransitionsFrom(wo.Status),
+			})
+			return
+		}
+		if nextStatus == "cerrada" && ivType != "verificacion" {
+			hasVer, _ := h.repo.HasVerificationIntervention(wo.ID)
+			if !hasVer {
+				sendJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{
+					"error": "Cierre rechazado (AC06): se requiere una verificación documentada previa",
+				})
+				return
+			}
+		}
+	} else if nextStatus == "" {
+		if ivType == "consulta" && models.CanTransitionWorkOrder(wo.Status, "en_revision") {
 			nextStatus = "en_revision"
-		} else if wo.Status == "recibida" || wo.Status == "asignada" {
+		} else if wo.Status == "asignada" || wo.Status == "reabierta" {
 			nextStatus = "en_diagnostico"
 		}
 	}

@@ -478,6 +478,97 @@ func IsValidWorkOrderStatus(s string) bool {
 	}
 }
 
+// WorkOrderStatusLabel retorna la etiqueta en español de cada uno de los 10 estados SIGNA (US-24).
+func WorkOrderStatusLabel(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "recibida":
+		return "Recibida"
+	case "asignada":
+		return "Asignada"
+	case "en_diagnostico":
+		return "En diagnóstico"
+	case "en_revision":
+		return "En revisión"
+	case "escalada":
+		return "Escalada"
+	case "pendiente_decision":
+		return "Pendiente de decisión"
+	case "en_ejecucion":
+		return "En ejecución"
+	case "en_verificacion":
+		return "En verificación"
+	case "cerrada":
+		return "Cerrada"
+	case "reabierta":
+		return "Reabierta"
+	default:
+		return s
+	}
+}
+
+// WorkOrderStateTransitions define la máquina estricta de 10 estados validada en servidor (US-24).
+var WorkOrderStateTransitions = map[string][]string{
+	"recibida":           {"asignada"},
+	"asignada":           {"en_diagnostico", "en_revision", "escalada"},
+	"en_diagnostico":     {"en_revision", "escalada", "pendiente_decision", "en_ejecucion"},
+	"en_revision":        {"en_diagnostico", "escalada", "pendiente_decision", "en_ejecucion"},
+	"escalada":           {"en_diagnostico", "en_revision", "pendiente_decision"},
+	"pendiente_decision": {"en_ejecucion", "en_diagnostico", "escalada"},
+	"en_ejecucion":       {"en_verificacion", "en_diagnostico", "escalada"},
+	"en_verificacion":    {"cerrada", "en_diagnostico"},
+	"cerrada":            {"reabierta"},
+	"reabierta":          {"asignada", "en_diagnostico", "escalada"},
+}
+
+// AllowedTransitionsFrom devuelve las transiciones válidas desde el estado actual.
+func AllowedTransitionsFrom(currentStatus string) []string {
+	list := WorkOrderStateTransitions[strings.ToLower(strings.TrimSpace(currentStatus))]
+	out := make([]string, len(list))
+	copy(out, list)
+	return out
+}
+
+// CanTransitionWorkOrder verifica en servidor si la transición from -> to está permitida.
+func CanTransitionWorkOrder(fromStatus, toStatus string) bool {
+	from := strings.ToLower(strings.TrimSpace(fromStatus))
+	to := strings.ToLower(strings.TrimSpace(toStatus))
+	if from == "" || to == "" || from == to {
+		return false
+	}
+	for _, allowed := range WorkOrderStateTransitions[from] {
+		if allowed == to {
+			return true
+		}
+	}
+	return false
+}
+
+// WorkOrderAssignment registra asignaciones y relevos formales entre ingenieros (US-25 / AC02).
+// Conserva autoría histórica, herramientas pendientes, condiciones del equipo y aceptación explícita.
+type WorkOrderAssignment struct {
+	ID                  int64      `json:"id"`
+	WorkOrderID         int64      `json:"work_order_id"`
+	ActionType          string     `json:"action_type"` // assign, handoff
+	FromPrimaryID       *int64     `json:"from_primary_id,omitempty"`
+	FromPrimaryName     string     `json:"from_primary_name,omitempty"`
+	ToPrimaryID         int64      `json:"to_primary_id"`
+	ToPrimaryName       string     `json:"to_primary_name,omitempty"`
+	BackupAssigneeID    *int64     `json:"backup_assignee_id,omitempty"`
+	BackupAssigneeName  string     `json:"backup_assignee_name,omitempty"`
+	RequestedBy         int64      `json:"requested_by"`
+	RequestedByName     string     `json:"requested_by_name,omitempty"`
+	Status              string     `json:"status"` // pending, accepted, rejected, cancelled, applied
+	HandoffNotes        string     `json:"handoff_notes,omitempty"`
+	PendingTools        string     `json:"pending_tools,omitempty"`
+	EquipmentConditions string     `json:"equipment_conditions,omitempty"`
+	SafetyRestrictions  string     `json:"safety_restrictions,omitempty"`
+	ResponseNotes       string     `json:"response_notes,omitempty"`
+	RespondedBy         *int64     `json:"responded_by,omitempty"`
+	RespondedByName     string     `json:"responded_by_name,omitempty"`
+	RespondedAt         *time.Time `json:"responded_at,omitempty"`
+	CreatedAt           time.Time  `json:"created_at"`
+}
+
 func NormalizeInterventionType(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":

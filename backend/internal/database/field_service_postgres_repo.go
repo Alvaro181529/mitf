@@ -1240,6 +1240,204 @@ func (r *PostgresFieldServiceRepository) ListAuditEvents(filter AuditFilter) ([]
 	return out, nil
 }
 
+func (r *PostgresFieldServiceRepository) HasVerificationIntervention(workOrderID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM interventions WHERE work_order_id = $1 AND LOWER(type) = 'verificacion')
+	`, workOrderID).Scan(&exists)
+	return exists, err
+}
+
+const assignmentSelectCols = `
+	a.id, a.work_order_id, a.action_type,
+	a.from_primary_id, COALESCE(uf.full_name, ''),
+	a.to_primary_id, COALESCE(ut.full_name, ''),
+	a.backup_assignee_id, COALESCE(ub.full_name, ''),
+	a.requested_by, COALESCE(ur.full_name, ''),
+	a.status, COALESCE(a.handoff_notes, ''), COALESCE(a.pending_tools, ''),
+	COALESCE(a.equipment_conditions, ''), COALESCE(a.safety_restrictions, ''),
+	COALESCE(a.response_notes, ''), a.responded_by, COALESCE(ures.full_name, ''),
+	a.responded_at, a.created_at
+`
+
+const assignmentFromJoins = `
+	FROM work_order_assignments a
+	LEFT JOIN users uf ON uf.id = a.from_primary_id
+	LEFT JOIN users ut ON ut.id = a.to_primary_id
+	LEFT JOIN users ub ON ub.id = a.backup_assignee_id
+	LEFT JOIN users ur ON ur.id = a.requested_by
+	LEFT JOIN users ures ON ures.id = a.responded_by
+`
+
+func scanAssignment(row interface {
+	Scan(dest ...interface{}) error
+}) (*models.WorkOrderAssignment, error) {
+	var a models.WorkOrderAssignment
+	var fromID, backupID, respBy sql.NullInt64
+	var respAt sql.NullTime
+	err := row.Scan(
+		&a.ID, &a.WorkOrderID, &a.ActionType,
+		&fromID, &a.FromPrimaryName,
+		&a.ToPrimaryID, &a.ToPrimaryName,
+		&backupID, &a.BackupAssigneeName,
+		&a.RequestedBy, &a.RequestedByName,
+		&a.Status, &a.HandoffNotes, &a.PendingTools,
+		&a.EquipmentConditions, &a.SafetyRestrictions,
+		&a.ResponseNotes, &respBy, &a.RespondedByName,
+		&respAt, &a.CreatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if fromID.Valid {
+		v := fromID.Int64
+		a.FromPrimaryID = &v
+	}
+	if backupID.Valid {
+		v := backupID.Int64
+		a.BackupAssigneeID = &v
+	}
+	if respBy.Valid {
+		v := respBy.Int64
+		a.RespondedBy = &v
+	}
+	if respAt.Valid {
+		t := respAt.Time.UTC()
+		a.RespondedAt = &t
+	}
+	a.CreatedAt = a.CreatedAt.UTC()
+	return &a, nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateAssignment(a *models.WorkOrderAssignment) (*models.WorkOrderAssignment, error) {
+	now := time.Now().UTC()
+	status := a.Status
+	if status == "" {
+		status = "pending"
+	}
+	actionType := a.ActionType
+	if actionType == "" {
+		actionType = "handoff"
+	}
+	var id int64
+	err := r.db.QueryRow(`
+		INSERT INTO work_order_assignments (
+			work_order_id, action_type, from_primary_id, to_primary_id, backup_assignee_id,
+			requested_by, status, handoff_notes, pending_tools, equipment_conditions,
+			safety_restrictions, response_notes, responded_by, responded_at, created_at
+		)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		RETURNING id
+	`, a.WorkOrderID, actionType, a.FromPrimaryID, a.ToPrimaryID, a.BackupAssigneeID,
+		a.RequestedBy, status, a.HandoffNotes, a.PendingTools, a.EquipmentConditions,
+		a.SafetyRestrictions, a.ResponseNotes, a.RespondedBy, a.RespondedAt, now).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	return r.GetAssignmentByID(id)
+}
+
+func (r *PostgresFieldServiceRepository) GetAssignmentByID(id int64) (*models.WorkOrderAssignment, error) {
+	return scanAssignment(r.db.QueryRow(`SELECT `+assignmentSelectCols+assignmentFromJoins+` WHERE a.id = $1`, id))
+}
+
+func (r *PostgresFieldServiceRepository) GetPendingHandoffByWorkOrder(workOrderID int64) (*models.WorkOrderAssignment, error) {
+	return scanAssignment(r.db.QueryRow(`SELECT `+assignmentSelectCols+assignmentFromJoins+` WHERE a.work_order_id = $1 AND a.status = 'pending' ORDER BY a.id DESC LIMIT 1`, workOrderID))
+}
+
+func (r *PostgresFieldServiceRepository) ListAssignmentsByWorkOrder(workOrderID int64) ([]models.WorkOrderAssignment, error) {
+	rows, err := r.db.Query(`SELECT `+assignmentSelectCols+assignmentFromJoins+` WHERE a.work_order_id = $1 ORDER BY a.id DESC`, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.WorkOrderAssignment{}
+	for rows.Next() {
+		a, err := scanAssignment(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *a)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) ResolveAssignment(id int64, status string, respondedBy int64, responseNotes string, applyToWorkOrder bool, expectedWOVersion int) (*models.WorkOrderAssignment, *models.WorkOrder, error) {
+	a, err := r.GetAssignmentByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	wo, err := r.GetWorkOrderByID(a.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if expectedWOVersion > 0 && wo.Version != expectedWOVersion {
+		return nil, nil, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedWOVersion, wo.Version)
+	}
+
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	_, err = tx.Exec(`
+		UPDATE work_order_assignments
+		SET status = $1, response_notes = $2, responded_by = $3, responded_at = $4
+		WHERE id = $5
+	`, status, strings.TrimSpace(responseNotes), respondedBy, now, id)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if applyToWorkOrder {
+		var nextBackup *int64 = wo.BackupAssigneeID
+		if a.BackupAssigneeID != nil && *a.BackupAssigneeID > 0 {
+			b := *a.BackupAssigneeID
+			nextBackup = &b
+		} else if nextBackup != nil && *nextBackup == a.ToPrimaryID {
+			if a.FromPrimaryID != nil && *a.FromPrimaryID != a.ToPrimaryID {
+				prev := *a.FromPrimaryID
+				nextBackup = &prev
+			} else {
+				nextBackup = nil
+			}
+		}
+		nextStatus := wo.Status
+		if nextStatus == "recibida" {
+			nextStatus = "asignada"
+		}
+		res, err := tx.Exec(`
+			UPDATE work_orders
+			SET primary_assignee_id = $1, backup_assignee_id = $2, status = $3, version = version + 1, updated_at = $4
+			WHERE id = $5 AND version = $6
+		`, a.ToPrimaryID, nextBackup, nextStatus, now, wo.ID, wo.Version)
+		if err != nil {
+			return nil, nil, err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return nil, nil, ErrVersionConflict
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	updatedA, err := r.GetAssignmentByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return updatedA, updatedWO, nil
+}
+
 func sqlNullStr(s string) sql.NullString {
 	if strings.TrimSpace(s) == "" {
 		return sql.NullString{}
