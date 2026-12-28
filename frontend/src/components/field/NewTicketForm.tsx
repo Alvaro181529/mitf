@@ -1,9 +1,10 @@
 "use client"
 
-import React, { useState, useEffect } from "react"
+import React, { useState, useEffect, useRef, useMemo } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/context/AuthContext"
+import { MobileFriendlySelect, MobileSelectOption } from "@/components/field/MobileFriendlySelect"
 import {
   AssetRecord,
   AuthUser,
@@ -105,7 +106,8 @@ export function NewTicketForm() {
       ? "Prellenado desde alerta del Resonador Magnético MRI 1.5T — se conservará la trazabilidad."
       : null
 
-  // Cargar catálogo de activos y usuarios internos para selección rápida
+  // Cargar catálogo de activos y usuarios internos una sola vez por sesión (evita loops al cambiar titular)
+  const initializedAssigneeRef = useRef(false)
   useEffect(() => {
     let active = true
     const run = async () => {
@@ -136,7 +138,8 @@ export function NewTicketForm() {
             }
           }
         }
-        if (user && !primaryAssigneeId) {
+        if (user && !initializedAssigneeRef.current) {
+          initializedAssigneeRef.current = true
           setPrimaryAssigneeId(String(user.id))
         }
       } catch {
@@ -147,7 +150,64 @@ export function NewTicketForm() {
     return () => {
       active = false
     }
-  }, [token, user, primaryAssigneeId])
+  }, [token, user])
+
+  const assetOptions: MobileSelectOption[] = useMemo(
+    () => [
+      {
+        value: "",
+        label: "— Ingresar equipo manualmente —",
+        description: "Completar cliente, sitio, fabricante y modelo a mano",
+      },
+      ...assets.map((a) => ({
+        value: String(a.id),
+        label: `${a.asset_code} · ${a.manufacturer} ${a.model}`,
+        description: `${a.client_name ? `${a.client_name} · ` : ""}${a.site}`,
+        badge: a.modality,
+      })),
+    ],
+    [assets]
+  )
+
+  const modalityOptions: MobileSelectOption[] = useMemo(
+    () => [
+      { value: "CT", label: "Tomógrafo (CT)", badge: "CT" },
+      { value: "MRI", label: "Resonador Magnético (MRI)", badge: "MRI" },
+      { value: "XR", label: "Rayos X Digital (XR)", badge: "XR" },
+      { value: "ANGIO", label: "Angiógrafo / Hemodinamia (ANGIO)", badge: "ANGIO" },
+      { value: "US", label: "Ecógrafo / Ultrasonido (US)", badge: "US" },
+      { value: "MAMMO", label: "Mamógrafo (MAMMO)", badge: "MAMMO" },
+      { value: "ARCO_C", label: "Arco en C (ARCO_C)", badge: "ARCO_C" },
+      { value: "OTRO", label: "Otro Equipo Biomédico", badge: "OTRO" },
+    ],
+    []
+  )
+
+  const primaryUserOptions: MobileSelectOption[] = useMemo(
+    () => [
+      { value: "", label: "— Sin asignar (Recibida) —", description: "La OT quedará en bandeja de entrada" },
+      ...users.map((u) => ({
+        value: String(u.id),
+        label: u.full_name,
+        description: u.role_label,
+        badge: u.role.toUpperCase(),
+      })),
+    ],
+    [users]
+  )
+
+  const backupUserOptions: MobileSelectOption[] = useMemo(
+    () => [
+      { value: "", label: "— Opcional —", description: "Sin respaldo definido inicialmente" },
+      ...users.map((u) => ({
+        value: String(u.id),
+        label: u.full_name,
+        description: u.role_label,
+        badge: u.role.toUpperCase(),
+      })),
+    ],
+    [users]
+  )
 
   const handleSelectAsset = (val: string) => {
     setAssetId(val)
@@ -354,18 +414,14 @@ export function NewTicketForm() {
             <label className="block text-xs text-slate-400 mb-1">
               Seleccionar del catálogo de activos (autocompleta datos)
             </label>
-            <select
+            <MobileFriendlySelect
               value={assetId}
-              onChange={(e) => handleSelectAsset(e.target.value)}
-              className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-            >
-              <option value="">— Ingresar equipo manualmente —</option>
-              {assets.map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.asset_code} · {a.modality} · {a.manufacturer} {a.model} ({a.site})
-                </option>
-              ))}
-            </select>
+              onChange={handleSelectAsset}
+              options={assetOptions}
+              placeholder="— Ingresar equipo manualmente —"
+              modalTitle="Catálogo de Activos"
+              searchable
+            />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -393,20 +449,12 @@ export function NewTicketForm() {
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Tipo / Modalidad de Equipo</label>
-              <select
+              <MobileFriendlySelect
                 value={modality}
-                onChange={(e) => setModality(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-              >
-                <option value="CT">Tomógrafo (CT)</option>
-                <option value="MRI">Resonador Magnético (MRI)</option>
-                <option value="XR">Rayos X Digital (XR)</option>
-                <option value="ANGIO">Angiógrafo / Hemodinamia (ANGIO)</option>
-                <option value="US">Ecógrafo / Ultrasonido (US)</option>
-                <option value="MAMMO">Mamógrafo (MAMMO)</option>
-                <option value="ARCO_C">Arco en C (ARCO_C)</option>
-                <option value="OTRO">Otro Equipo Biomédico</option>
-              </select>
+                onChange={setModality}
+                options={modalityOptions}
+                modalTitle="Tipo / Modalidad de Equipo"
+              />
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Fabricante *</label>
@@ -504,35 +552,26 @@ export function NewTicketForm() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Titular</label>
-              <select
+              <MobileFriendlySelect
                 value={primaryAssigneeId}
-                onChange={(e) => setPrimaryAssigneeId(e.target.value)}
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
-              >
-                <option value="">— Sin asignar (Recibida) —</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name} ({u.role_label})
-                  </option>
-                ))}
-              </select>
+                onChange={setPrimaryAssigneeId}
+                options={primaryUserOptions}
+                placeholder="— Sin asignar (Recibida) —"
+                modalTitle="Seleccionar Responsable Titular"
+                searchable
+              />
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Respaldo (debe ser distinto al titular)</label>
-              <select
+              <MobileFriendlySelect
                 value={backupAssigneeId}
-                onChange={(e) => setBackupAssigneeId(e.target.value)}
-                className={`w-full rounded-xl border bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none ${
-                  sameAssigneeError ? "border-rose-500" : "border-slate-700 focus:border-cyan-500"
-                }`}
-              >
-                <option value="">— Opcional —</option>
-                {users.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.full_name} ({u.role_label})
-                  </option>
-                ))}
-              </select>
+                onChange={setBackupAssigneeId}
+                options={backupUserOptions}
+                placeholder="— Opcional —"
+                modalTitle="Seleccionar Ingeniero de Respaldo"
+                searchable
+                error={sameAssigneeError}
+              />
             </div>
           </div>
           {sameAssigneeError && (
