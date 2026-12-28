@@ -77,10 +77,14 @@ export function NewTicketForm() {
   const [sourceLogRef] = useState(initialParams.source_log_ref || "")
 
   const [assetId, setAssetId] = useState<string>("")
+  const [equipmentEntryMode, setEquipmentEntryMode] = useState<"manual" | "catalog">(
+    initialOrigin !== "manual" ? "catalog" : "manual"
+  )
   const [site, setSite] = useState(initialParams.site || "Sede Central SIGNA")
   const [clientName, setClientName] = useState("SIGNA Diagnóstico")
   const [modality, setModality] = useState(initialParams.modality || "CT")
-  const [manufacturer, setManufacturer] = useState(initialParams.manufacturer || "GE Healthcare")
+  const [customModality, setCustomModality] = useState("")
+  const [manufacturer, setManufacturer] = useState(initialParams.manufacturer || "")
   const [modelName, setModelName] = useState(initialParams.model || "")
   const [serialNumber, setSerialNumber] = useState("")
 
@@ -129,6 +133,7 @@ export function NewTicketForm() {
           if (qMod && assetsRes.data.length > 0) {
             const match = assetsRes.data.find((a) => a.modality.toUpperCase() === qMod.toUpperCase())
             if (match) {
+              setEquipmentEntryMode("catalog")
               setAssetId(String(match.id))
               setSite(match.site)
               setClientName(match.client_name)
@@ -219,6 +224,21 @@ export function NewTicketForm() {
       setManufacturer(found.manufacturer)
       setModelName(found.model)
       setSerialNumber(found.serial_number)
+    } else {
+      setEquipmentEntryMode("manual")
+    }
+  }
+
+  const handleSwitchEquipmentMode = (mode: "manual" | "catalog") => {
+    setEquipmentEntryMode(mode)
+    if (mode === "manual") {
+      // Al pasar a ingreso manual, desvincular asset_id para usar el modelo/datos ingresados a mano
+      if (assetId) {
+        setAssetId("")
+        setManufacturer("")
+        setModelName("")
+        setSerialNumber("")
+      }
     }
   }
 
@@ -267,12 +287,16 @@ export function NewTicketForm() {
     setError(null)
     setUploadProgress(0)
     try {
+      const effectiveModality =
+        modality === "OTRO" && customModality.trim()
+          ? customModality.trim().toUpperCase()
+          : modality
       const res = await createTicket(token, {
         operation_uuid: operationUUID,
-        asset_id: assetId ? Number(assetId) : undefined,
+        asset_id: equipmentEntryMode === "catalog" && assetId ? Number(assetId) : undefined,
         site: site.trim(),
         client_name: clientName.trim() || "SIGNA",
-        modality,
+        modality: effectiveModality,
         manufacturer: manufacturer.trim(),
         model: modelName.trim(),
         serial_number: serialNumber.trim(),
@@ -407,44 +431,77 @@ export function NewTicketForm() {
 
         {/* Bloque 2: Equipo / Activo */}
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-          <label className="text-xs font-bold uppercase tracking-wider text-slate-300 block">
-            2. Equipo / Activo y Sitio *
-          </label>
-          <div>
-            <label className="block text-xs text-slate-400 mb-1">
-              Seleccionar del catálogo de activos (autocompleta datos)
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              2. Equipo / Activo y Sitio *
             </label>
-            <MobileFriendlySelect
-              value={assetId}
-              onChange={handleSelectAsset}
-              options={assetOptions}
-              placeholder="— Ingresar equipo manualmente —"
-              modalTitle="Catálogo de Activos"
-              searchable
-            />
+            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950 p-1 gap-1">
+              <button
+                type="button"
+                onClick={() => handleSwitchEquipmentMode("manual")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  equipmentEntryMode === "manual"
+                    ? "bg-cyan-600 text-white shadow"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Ingreso Manual
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchEquipmentMode("catalog")}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                  equipmentEntryMode === "catalog"
+                    ? "bg-cyan-600 text-white shadow"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                Del Catálogo ({assets.length})
+              </button>
+            </div>
           </div>
+
+          {equipmentEntryMode === "catalog" ? (
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">
+                Seleccionar del catálogo de activos (autocompleta datos)
+              </label>
+              <MobileFriendlySelect
+                value={assetId}
+                onChange={handleSelectAsset}
+                options={assetOptions}
+                placeholder="— Elegir equipo registrado —"
+                modalTitle="Catálogo de Activos"
+                searchable
+              />
+            </div>
+          ) : (
+            <p className="text-xs text-cyan-300/90 bg-cyan-950/30 border border-cyan-800/40 rounded-xl px-3 py-2">
+              Modo manual activo: ingresa directamente el fabricante, modelo y datos del equipo sin seleccionar del catálogo.
+            </p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs text-slate-400 mb-1">Cliente / Institución *</label>
               <input
                 type="text"
-                required={!assetId}
+                required={equipmentEntryMode === "manual" || !assetId}
                 value={clientName}
                 onChange={(e) => setClientName(e.target.value)}
                 placeholder="Ej. Clínica Los Ángeles / SIGNA Diagnóstico"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Sitio / Sede / Sala *</label>
               <input
                 type="text"
-                required={!assetId}
+                required={equipmentEntryMode === "manual" || !assetId}
                 value={site}
                 onChange={(e) => setSite(e.target.value)}
                 placeholder="Ej. Sede Central · Sala 2"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
             <div>
@@ -455,27 +512,36 @@ export function NewTicketForm() {
                 options={modalityOptions}
                 modalTitle="Tipo / Modalidad de Equipo"
               />
+              {modality === "OTRO" && (
+                <input
+                  type="text"
+                  value={customModality}
+                  onChange={(e) => setCustomModality(e.target.value)}
+                  placeholder="Especifica el tipo de equipo (ej. Densitómetro, PET-CT...)"
+                  className="mt-2 w-full rounded-xl border border-cyan-700/70 bg-slate-950 px-3 py-2 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                />
+              )}
             </div>
             <div>
               <label className="block text-xs text-slate-400 mb-1">Fabricante *</label>
               <input
                 type="text"
-                required={!assetId}
+                required={equipmentEntryMode === "manual" || !assetId}
                 value={manufacturer}
                 onChange={(e) => setManufacturer(e.target.value)}
-                placeholder="GE Healthcare / Philips / Siemens / Mindray..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                placeholder="Ej. GE Healthcare / Philips / Siemens / Mindray..."
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
             <div>
-              <label className="block text-xs text-slate-400 mb-1">Modelo *</label>
+              <label className="block text-xs text-slate-400 mb-1">Modelo del Equipo *</label>
               <input
                 type="text"
-                required={!assetId}
+                required={equipmentEntryMode === "manual" || !assetId}
                 value={modelName}
                 onChange={(e) => setModelName(e.target.value)}
-                placeholder="Ej. Ingenuity 128 / Magnetom / Optima XR"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                placeholder="Escribe el modelo manualmente (ej. Ingenuity 128, Optima XR...)"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
             <div>
@@ -485,7 +551,7 @@ export function NewTicketForm() {
                 value={serialNumber}
                 onChange={(e) => setSerialNumber(e.target.value)}
                 placeholder="Número de serie del equipo"
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2.5 text-base sm:text-sm text-slate-100 focus:outline-none focus:border-cyan-500"
               />
             </div>
           </div>
