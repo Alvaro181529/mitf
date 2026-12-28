@@ -9,6 +9,8 @@ import {
   WorkOrderEscalationRecord,
   TicketSLAStatus,
   ConsultationRecord,
+  DecisionRecord,
+  DelegationSettingsRecord,
   InterventionRecord,
   AttachmentRecord,
   AuthUser,
@@ -21,6 +23,7 @@ import { InterventionComposer } from "@/components/field/InterventionComposer"
 import { TicketWorkflowAndHandoffPanel } from "@/components/field/TicketWorkflowAndHandoffPanel"
 import { TicketEscalationPanel } from "@/components/field/TicketEscalationPanel"
 import { TicketTechnicalTablePanel } from "@/components/field/TicketTechnicalTablePanel"
+import { TicketDecisionsPanel } from "@/components/field/TicketDecisionsPanel"
 import {
   ArrowLeft,
   AlertTriangle,
@@ -59,6 +62,8 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const [escalations, setEscalations] = useState<WorkOrderEscalationRecord[]>([])
   const [slaStatus, setSlaStatus] = useState<TicketSLAStatus | null>(null)
   const [consultations, setConsultations] = useState<ConsultationRecord[]>([])
+  const [decisions, setDecisions] = useState<DecisionRecord[]>([])
+  const [delegation, setDelegation] = useState<DelegationSettingsRecord | null>(null)
   const [internalUsers, setInternalUsers] = useState<AuthUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -96,6 +101,8 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
       setEscalations(res.escalations || [])
       setSlaStatus(res.sla_status || null)
       setConsultations(res.consultations || [])
+      setDecisions(res.decisions || [])
+      setDelegation(res.delegation || null)
       if (usersRes.data.length > 0) {
         setInternalUsers(usersRes.data.filter((u) => u.is_active && u.role !== "externo"))
       }
@@ -316,6 +323,20 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           ticket={ticket}
           attachments={attachments}
           consultations={consultations}
+          internalUsers={internalUsers}
+          canPropose={canProposeConsultation}
+          onRefresh={loadDetail}
+        />
+      )}
+
+      {/* US-28: Decisiones Versionadas y Autoridad Delegada (AC03) */}
+      {token && user && (
+        <TicketDecisionsPanel
+          token={token}
+          currentUser={user}
+          ticket={ticket}
+          decisions={decisions}
+          delegation={delegation}
           internalUsers={internalUsers}
           canPropose={canProposeConsultation}
           onRefresh={loadDetail}

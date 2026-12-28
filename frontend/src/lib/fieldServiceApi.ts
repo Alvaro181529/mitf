@@ -599,6 +599,8 @@ export async function fetchTicketDetail(
   escalations?: WorkOrderEscalationRecord[]
   sla_status?: TicketSLAStatus
   consultations?: ConsultationRecord[]
+  decisions?: DecisionRecord[]
+  delegation?: DelegationSettingsRecord | null
 }> {
   const res = await fetch(`${BASE_URL}/api/v1/tickets/${id}`, {
     cache: "no-store",
@@ -1113,6 +1115,275 @@ export async function fetchConsultations(
   if (params?.mine) url.searchParams.set("mine", "true")
   if (params?.status) url.searchParams.set("status", params.status)
   const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-28: Decisiones Versionadas y Autoridad Delegada (AC03) ----------
+
+export type DecisionScope = "tecnica" | "economica" | "excepcion"
+
+export interface DelegationSettingsRecord {
+  active: boolean
+  activated_by?: number | null
+  activated_by_name?: string
+  reason?: string
+  valid_until?: string | null
+  technical_limit_notes?: string
+  economic_limit_notes?: string
+  updated_at: string
+}
+
+export interface DecisionApprovalRecord {
+  id: number
+  decision_id: number
+  decision_version: number
+  approver_id: number
+  approver_name?: string
+  approver_role?: string
+  resolution: "approved" | "rejected" | string
+  comment?: string
+  delegated: boolean
+  invalidated: boolean
+  invalidated_reason?: string
+  created_at: string
+}
+
+export interface DecisionSummaryRecord {
+  current_version: number
+  valid_approval_count: number
+  required_approvals: number
+  invalidated_count: number
+  delegation_active: boolean
+  requires_direction_only: boolean
+  can_execute: boolean
+  escalated_to_direction: boolean
+  approved_roles: string[]
+}
+
+export interface DecisionRecord {
+  id: number
+  work_order_id: number
+  work_order_code?: string
+  work_order_title?: string
+  consultation_id?: number | null
+  version: number
+  proposal: string
+  scope: DecisionScope | string
+  conditions?: string
+  verification_criteria?: string
+  executor_user_id?: number | null
+  executor_user_name?: string
+  execution_due_at?: string | null
+  requires_financial_auth: boolean
+  delegation_used: boolean
+  status: "pending_approval" | "approved" | "rejected" | "escalated_disagreement" | string
+  created_by: number
+  created_by_name?: string
+  resolved_by?: number | null
+  resolved_by_name?: string
+  resolved_at?: string | null
+  approvals: DecisionApprovalRecord[]
+  summary: DecisionSummaryRecord
+  created_at: string
+  updated_at: string
+}
+
+export async function createDecision(
+  token: string,
+  ticketId: number,
+  payload: {
+    consultation_id?: number
+    proposal: string
+    scope: DecisionScope
+    conditions?: string
+    verification_criteria?: string
+    executor_user_id?: number | null
+    execution_due_at?: string
+    requires_financial_auth?: boolean
+  }
+): Promise<{ message: string; data: DecisionRecord; work_order: WorkOrderRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/decisions`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function editDecisionProposal(
+  token: string,
+  decisionId: number,
+  payload: {
+    expected_version: number
+    proposal: string
+    scope?: DecisionScope
+    conditions?: string
+    verification_criteria?: string
+    executor_user_id?: number | null
+    execution_due_at?: string
+    requires_financial_auth?: boolean
+  }
+): Promise<{
+  message: string
+  invalidated_approvals: number
+  data: DecisionRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/decisions/${decisionId}`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function submitDecisionApproval(
+  token: string,
+  decisionId: number,
+  payload: {
+    version: number
+    resolution: "approved" | "rejected"
+    comment?: string
+  }
+): Promise<{
+  message: string
+  dual_consensus_reached?: boolean
+  approval: DecisionApprovalRecord
+  decision: DecisionRecord
+  work_order: WorkOrderRecord
+}> {
+  const res = await fetch(`${BASE_URL}/api/v1/decisions/${decisionId}/approvals`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchDelegationSettings(
+  token: string
+): Promise<{ data: DelegationSettingsRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/decisions/delegation`, {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateDelegationSettings(
+  token: string,
+  payload: {
+    active: boolean
+    reason?: string
+    valid_until?: string
+    technical_limit_notes?: string
+    economic_limit_notes?: string
+  }
+): Promise<{ message: string; data: DelegationSettingsRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/decisions/delegation`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-29: Notificaciones Internas y Panel Gerencial de Dirección ----------
+
+export interface InternalNotificationRecord {
+  id: number
+  user_id: number
+  category: string
+  severity: "info" | "warning" | "critical" | string
+  title: string
+  message: string
+  entity_type?: string
+  entity_id?: string
+  work_order_id?: number | null
+  work_order_code?: string
+  link_path?: string
+  is_read: boolean
+  read_at?: string | null
+  created_at: string
+}
+
+export interface ManagementKPIsRecord {
+  active_tickets: number
+  total_tickets: number
+  critical_p1_tickets: number
+  overdue_tickets: number
+  no_followup_tickets: number
+  pending_decisions_count: number
+  escalated_disagreements: number
+  open_escalations_count: number
+  open_consultations_count: number
+  sla_breached_count: number
+  avg_first_response_minutes: number
+  avg_resolution_hours: number
+}
+
+export interface ManagementAttentionTicketRecord {
+  work_order: WorkOrderRecord
+  sla_status: TicketSLAStatus
+  has_no_followup: boolean
+  attention_reasons: string[]
+}
+
+export interface ManagementDashboardRecord {
+  generated_at: string
+  delegation: DelegationSettingsRecord
+  kpis: ManagementKPIsRecord
+  by_status: Record<string, number>
+  by_priority: Record<string, number>
+  by_origin: Record<string, number>
+  pending_decisions: DecisionRecord[]
+  open_escalations: WorkOrderEscalationRecord[]
+  attention_tickets: ManagementAttentionTicketRecord[]
+}
+
+export async function fetchNotifications(
+  token: string,
+  params?: { unread_only?: boolean; limit?: number }
+): Promise<{ unread_count: number; total: number; data: InternalNotificationRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/notifications`)
+  if (params?.unread_only) url.searchParams.set("unread_only", "true")
+  if (params?.limit) url.searchParams.set("limit", String(params.limit))
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function markNotificationRead(
+  token: string,
+  notificationId: number
+): Promise<{ message: string }> {
+  const res = await fetch(`${BASE_URL}/api/v1/notifications/${notificationId}/read`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function markAllNotificationsRead(
+  token: string
+): Promise<{ message: string; marked_count: number }> {
+  const res = await fetch(`${BASE_URL}/api/v1/notifications/read-all`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function fetchManagementDashboard(
+  token: string
+): Promise<{ data: ManagementDashboardRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/management/dashboard`, {
     cache: "no-store",
     headers: authHeaders(token),
   })

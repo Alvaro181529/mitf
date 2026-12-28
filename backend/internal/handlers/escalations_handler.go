@@ -305,6 +305,19 @@ func (h *TicketsHandler) createTicketEscalation(w http.ResponseWriter, r *http.R
 		"new_work_order_status": updatedWO.Status,
 	})
 
+	woID := workOrderID
+	notifyIDs := append([]int64{created.TargetUserID}, h.findDirectionUserIDs()...)
+	h.notifyUsers(notifyIDs, models.InternalNotification{
+		Category:    "escalation",
+		Severity:    "critical",
+		Title:       fmt.Sprintf("Escalamiento %s — %s", strings.ToUpper(created.Level), wo.Code),
+		Message:     fmt.Sprintf("%s escaló %s a %s: %s", ac.User.FullName, wo.Code, created.TargetUserName, created.Reason),
+		EntityType:  "work_order_escalation",
+		EntityID:    strconv.FormatInt(created.ID, 10),
+		WorkOrderID: &woID,
+		LinkPath:    fmt.Sprintf("/field/tickets/%d", workOrderID),
+	})
+
 	sendJSON(w, http.StatusCreated, map[string]interface{}{
 		"message":    fmt.Sprintf("OT escalada a %s (%s)", created.TargetUserName, created.Level),
 		"data":       created,
@@ -415,6 +428,22 @@ func (h *TicketsHandler) handleEscalationAction(w http.ResponseWriter, r *http.R
 			"work_order_code":       wo.Code,
 			"level":                 esc.Level,
 			"new_work_order_status": updatedWO.Status,
+		})
+
+		woID := workOrderID
+		respTargets := append([]int64{esc.RequestedBy}, h.findDirectionUserIDs()...)
+		if wo.PrimaryAssigneeID != nil {
+			respTargets = append(respTargets, *wo.PrimaryAssigneeID)
+		}
+		h.notifyUsers(respTargets, models.InternalNotification{
+			Category:    "escalation",
+			Severity:    "info",
+			Title:       fmt.Sprintf("Respuesta de escalamiento — %s", wo.Code),
+			Message:     fmt.Sprintf("%s respondió en %s: %s", ac.User.FullName, wo.Code, respText),
+			EntityType:  "work_order_escalation",
+			EntityID:    strconv.FormatInt(escID, 10),
+			WorkOrderID: &woID,
+			LinkPath:    fmt.Sprintf("/field/tickets/%d", workOrderID),
 		})
 
 		sendJSON(w, http.StatusOK, map[string]interface{}{
@@ -577,6 +606,17 @@ func (h *TicketsHandler) EvaluateTimersAt(now time.Time, actor *models.User, r *
 				if err == nil && createdEsc != nil {
 					res.EscalationsCreated++
 					res.NewEscalations = append(res.NewEscalations, *createdEsc)
+					woIDCopy := wo.ID
+					h.notifyUsers(append([]int64{nivel2User.ID}, h.findDirectionUserIDs()...), models.InternalNotification{
+						Category:    "sla",
+						Severity:    "critical",
+						Title:       fmt.Sprintf("Auto-escalamiento %s sin avance — %s", wo.Priority, wo.Code),
+						Message:     autoEsc.Reason,
+						EntityType:  "work_order_escalation",
+						EntityID:    strconv.FormatInt(createdEsc.ID, 10),
+						WorkOrderID: &woIDCopy,
+						LinkPath:    fmt.Sprintf("/field/tickets/%d", wo.ID),
+					})
 					if r != nil {
 						h.auth.recordAudit(r, actor, "work_order_escalation", strconv.FormatInt(createdEsc.ID, 10), "auto_escalate", map[string]interface{}{
 							"work_order_id":  wo.ID,

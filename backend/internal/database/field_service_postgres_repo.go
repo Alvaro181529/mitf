@@ -2145,3 +2145,497 @@ func (r *PostgresFieldServiceRepository) ResolveConsultation(consultationID int6
 	}
 	return updatedC, updatedWO, nil
 }
+
+// ---------- US-28: Decisiones Versionadas y Autoridad Delegada en PostgreSQL ----------
+
+func (r *PostgresFieldServiceRepository) GetDelegationSettings() (models.DelegationSettings, error) {
+	now := time.Now().UTC()
+	_, _ = r.db.Exec(`INSERT INTO delegation_settings (id, active, updated_at) VALUES (1, false, $1) ON CONFLICT (id) DO NOTHING`, now)
+	var s models.DelegationSettings
+	var actBy sql.NullInt64
+	var validUntil sql.NullTime
+	err := r.db.QueryRow(`
+		SELECT d.active, d.activated_by, COALESCE(u.full_name, ''), COALESCE(d.reason, ''),
+		       d.valid_until, COALESCE(d.technical_limit_notes, ''), COALESCE(d.economic_limit_notes, ''), d.updated_at
+		FROM delegation_settings d
+		LEFT JOIN users u ON u.id = d.activated_by
+		WHERE d.id = 1
+	`).Scan(&s.Active, &actBy, &s.ActivatedByName, &s.Reason, &validUntil, &s.TechnicalLimitNotes, &s.EconomicLimitNotes, &s.UpdatedAt)
+	if err != nil {
+		return models.DelegationSettings{Active: false, UpdatedAt: now}, err
+	}
+	if actBy.Valid {
+		v := actBy.Int64
+		s.ActivatedBy = &v
+	}
+	if validUntil.Valid {
+		t := validUntil.Time.UTC()
+		s.ValidUntil = &t
+	}
+	s.UpdatedAt = s.UpdatedAt.UTC()
+	return s, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpdateDelegationSettings(settings models.DelegationSettings) (models.DelegationSettings, error) {
+	now := time.Now().UTC()
+	_, err := r.db.Exec(`
+		INSERT INTO delegation_settings (id, active, activated_by, reason, valid_until, technical_limit_notes, economic_limit_notes, updated_at)
+		VALUES (1, $1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (id) DO UPDATE SET
+			active = EXCLUDED.active,
+			activated_by = EXCLUDED.activated_by,
+			reason = EXCLUDED.reason,
+			valid_until = EXCLUDED.valid_until,
+			technical_limit_notes = CASE WHEN EXCLUDED.technical_limit_notes <> '' THEN EXCLUDED.technical_limit_notes ELSE delegation_settings.technical_limit_notes END,
+			economic_limit_notes = CASE WHEN EXCLUDED.economic_limit_notes <> '' THEN EXCLUDED.economic_limit_notes ELSE delegation_settings.economic_limit_notes END,
+			updated_at = EXCLUDED.updated_at
+	`, settings.Active, settings.ActivatedBy, settings.Reason, settings.ValidUntil, settings.TechnicalLimitNotes, settings.EconomicLimitNotes, now)
+	if err != nil {
+		return settings, err
+	}
+	return r.GetDelegationSettings()
+}
+
+const decisionSelectCols = `
+	d.id, d.work_order_id, COALESCE(w.code, ''), COALESCE(w.title, ''),
+	d.consultation_id, d.version, d.proposal, d.scope,
+	COALESCE(d.conditions, ''), COALESCE(d.verification_criteria, ''),
+	d.executor_user_id, COALESCE(ue.full_name, ''), d.execution_due_at,
+	d.requires_financial_auth, d.delegation_used, d.status,
+	d.created_by, COALESCE(uc.full_name, ''),
+	d.resolved_by, COALESCE(ur.full_name, ''), d.resolved_at,
+	d.created_at, d.updated_at
+`
+
+const decisionFromJoins = `
+	FROM decisions d
+	LEFT JOIN work_orders w ON w.id = d.work_order_id
+	LEFT JOIN users uc ON uc.id = d.created_by
+	LEFT JOIN users ue ON ue.id = d.executor_user_id
+	LEFT JOIN users ur ON ur.id = d.resolved_by
+`
+
+func scanDecisionRow(s interface{ Scan(dest ...interface{}) error }) (*models.Decision, error) {
+	var d models.Decision
+	var consultID, execID, resBy sql.NullInt64
+	var execDue, resAt sql.NullTime
+	if err := s.Scan(
+		&d.ID, &d.WorkOrderID, &d.WorkOrderCode, &d.WorkOrderTitle,
+		&consultID, &d.Version, &d.Proposal, &d.Scope,
+		&d.Conditions, &d.VerificationCriteria,
+		&execID, &d.ExecutorUserName, &execDue,
+		&d.RequiresFinancialAuth, &d.DelegationUsed, &d.Status,
+		&d.CreatedBy, &d.CreatedByName,
+		&resBy, &d.ResolvedByName, &resAt,
+		&d.CreatedAt, &d.UpdatedAt,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if consultID.Valid {
+		v := consultID.Int64
+		d.ConsultationID = &v
+	}
+	if execID.Valid {
+		v := execID.Int64
+		d.ExecutorUserID = &v
+	}
+	if execDue.Valid {
+		t := execDue.Time.UTC()
+		d.ExecutionDueAt = &t
+	}
+	if resBy.Valid {
+		v := resBy.Int64
+		d.ResolvedBy = &v
+	}
+	if resAt.Valid {
+		t := resAt.Time.UTC()
+		d.ResolvedAt = &t
+	}
+	d.CreatedAt = d.CreatedAt.UTC()
+	d.UpdatedAt = d.UpdatedAt.UTC()
+	return &d, nil
+}
+
+func (r *PostgresFieldServiceRepository) loadDecisionApprovals(d *models.Decision) error {
+	rows, err := r.db.Query(`
+		SELECT a.id, a.decision_id, a.decision_version, a.approver_id,
+		       COALESCE(u.full_name, ''), COALESCE(u.role, ''),
+		       a.resolution, COALESCE(a.comment, ''), a.delegated,
+		       a.invalidated, COALESCE(a.invalidated_reason, ''), a.created_at
+		FROM decision_approvals a
+		LEFT JOIN users u ON u.id = a.approver_id
+		WHERE a.decision_id = $1
+		ORDER BY a.id ASC
+	`, d.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	apps := []models.DecisionApproval{}
+	for rows.Next() {
+		var a models.DecisionApproval
+		if err := rows.Scan(
+			&a.ID, &a.DecisionID, &a.DecisionVersion, &a.ApproverID,
+			&a.ApproverName, &a.ApproverRole,
+			&a.Resolution, &a.Comment, &a.Delegated,
+			&a.Invalidated, &a.InvalidatedReason, &a.CreatedAt,
+		); err != nil {
+			return err
+		}
+		a.CreatedAt = a.CreatedAt.UTC()
+		apps = append(apps, a)
+	}
+	d.Approvals = apps
+	deleg, _ := r.GetDelegationSettings()
+	d.Summary = models.ComputeDecisionSummary(d, deleg, time.Now().UTC())
+	return nil
+}
+
+func (r *PostgresFieldServiceRepository) CreateDecision(d *models.Decision, moveToPendingDecision bool) (*models.Decision, *models.WorkOrder, error) {
+	wo, err := r.GetWorkOrderByID(d.WorkOrderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC()
+	scope := d.Scope
+	if scope == "" {
+		scope = "tecnica"
+	}
+	var id int64
+	err = tx.QueryRow(`
+		INSERT INTO decisions (
+			work_order_id, consultation_id, version, proposal, scope,
+			conditions, verification_criteria, executor_user_id, execution_due_at,
+			requires_financial_auth, delegation_used, status, created_by, created_at, updated_at
+		) VALUES ($1,$2,1,$3,$4,$5,$6,$7,$8,$9,false,'pending_approval',$10,$11,$12)
+		RETURNING id
+	`, d.WorkOrderID, d.ConsultationID, d.Proposal, scope,
+		d.Conditions, d.VerificationCriteria, d.ExecutorUserID, d.ExecutionDueAt,
+		d.RequiresFinancialAuth, d.CreatedBy, now, now,
+	).Scan(&id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if moveToPendingDecision && wo.Status != "pendiente_decision" && models.CanTransitionWorkOrder(wo.Status, "pendiente_decision") {
+		_, err = tx.Exec(`UPDATE work_orders SET status = 'pendiente_decision', version = version + 1, updated_at = $1 WHERE id = $2`, now, wo.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, err
+	}
+	createdD, err := r.GetDecisionByID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return createdD, updatedWO, nil
+}
+
+func (r *PostgresFieldServiceRepository) GetDecisionByID(id int64) (*models.Decision, error) {
+	d, err := scanDecisionRow(r.db.QueryRow(`SELECT `+decisionSelectCols+decisionFromJoins+` WHERE d.id = $1`, id))
+	if err != nil {
+		return nil, err
+	}
+	if err := r.loadDecisionApprovals(d); err != nil {
+		return nil, err
+	}
+	return d, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListDecisions(workOrderID *int64, status string) ([]models.Decision, error) {
+	where := []string{"1=1"}
+	args := []interface{}{}
+	idx := 1
+	if workOrderID != nil {
+		where = append(where, fmt.Sprintf("d.work_order_id = $%d", idx))
+		args = append(args, *workOrderID)
+		idx++
+	}
+	if st := strings.ToLower(strings.TrimSpace(status)); st != "" {
+		where = append(where, fmt.Sprintf("LOWER(d.status) = $%d", idx))
+		args = append(args, st)
+		idx++
+	}
+	rows, err := r.db.Query(`SELECT `+decisionSelectCols+decisionFromJoins+` WHERE `+strings.Join(where, " AND ")+` ORDER BY d.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []models.Decision{}
+	for rows.Next() {
+		d, err := scanDecisionRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		if err := r.loadDecisionApprovals(d); err != nil {
+			return nil, err
+		}
+		out = append(out, *d)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpdateDecisionProposal(id int64, expectedVersion int, patch *models.Decision) (*models.Decision, int, error) {
+	cur, err := r.GetDecisionByID(id)
+	if err != nil {
+		return nil, 0, err
+	}
+	if expectedVersion > 0 && cur.Version != expectedVersion {
+		return nil, 0, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedVersion, cur.Version)
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	newVer := cur.Version + 1
+	proposal := cur.Proposal
+	if strings.TrimSpace(patch.Proposal) != "" {
+		proposal = strings.TrimSpace(patch.Proposal)
+	}
+	scope := cur.Scope
+	if strings.TrimSpace(patch.Scope) != "" {
+		scope = strings.ToLower(strings.TrimSpace(patch.Scope))
+	}
+	conds := cur.Conditions
+	if patch.Conditions != "" {
+		conds = strings.TrimSpace(patch.Conditions)
+	}
+	verCrit := cur.VerificationCriteria
+	if patch.VerificationCriteria != "" {
+		verCrit = strings.TrimSpace(patch.VerificationCriteria)
+	}
+	execID := cur.ExecutorUserID
+	if patch.ExecutorUserID != nil {
+		execID = patch.ExecutorUserID
+	}
+	execDue := cur.ExecutionDueAt
+	if patch.ExecutionDueAt != nil {
+		execDue = patch.ExecutionDueAt
+	}
+	reqFin := patch.RequiresFinancialAuth || scope == "economica" || scope == "excepcion"
+
+	_, err = tx.Exec(`
+		UPDATE decisions
+		SET version = $1, proposal = $2, scope = $3, conditions = $4, verification_criteria = $5,
+		    executor_user_id = $6, execution_due_at = $7, requires_financial_auth = $8,
+		    delegation_used = false, status = 'pending_approval', resolved_by = NULL, resolved_at = NULL, updated_at = $9
+		WHERE id = $10
+	`, newVer, proposal, scope, conds, verCrit, execID, execDue, reqFin, now, id)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	reason := fmt.Sprintf("Propuesta editada a nueva versión v%d", newVer)
+	res, err := tx.Exec(`
+		UPDATE decision_approvals
+		SET invalidated = true, invalidated_reason = $1
+		WHERE decision_id = $2 AND invalidated = false
+	`, reason, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	invCount64, _ := res.RowsAffected()
+
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+	updated, err := r.GetDecisionByID(id)
+	if err != nil {
+		return nil, 0, err
+	}
+	return updated, int(invCount64), nil
+}
+
+func (r *PostgresFieldServiceRepository) RecordDecisionApproval(approval *models.DecisionApproval, newDecisionStatus string, delegationUsed bool, moveWOToExecution bool) (*models.DecisionApproval, *models.Decision, *models.WorkOrder, error) {
+	cur, err := r.GetDecisionByID(approval.DecisionID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	wo, err := r.GetWorkOrderByID(cur.WorkOrderID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	now := time.Now().UTC()
+	var appID int64
+	err = tx.QueryRow(`
+		INSERT INTO decision_approvals (decision_id, decision_version, approver_id, resolution, comment, delegated, invalidated, created_at)
+		VALUES ($1,$2,$3,$4,$5,$6,false,$7)
+		RETURNING id
+	`, approval.DecisionID, cur.Version, approval.ApproverID, approval.Resolution, approval.Comment, approval.Delegated, now).Scan(&appID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	st := cur.Status
+	if strings.TrimSpace(newDecisionStatus) != "" {
+		st = strings.ToLower(strings.TrimSpace(newDecisionStatus))
+	}
+	delegUsed := cur.DelegationUsed || delegationUsed
+	if st == "approved" || st == "rejected" {
+		_, err = tx.Exec(`UPDATE decisions SET status = $1, delegation_used = $2, resolved_by = $3, resolved_at = $4, updated_at = $4 WHERE id = $5`, st, delegUsed, approval.ApproverID, now, cur.ID)
+	} else {
+		_, err = tx.Exec(`UPDATE decisions SET status = $1, delegation_used = $2, updated_at = $3 WHERE id = $4`, st, delegUsed, now, cur.ID)
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	if moveWOToExecution && wo.Status != "en_ejecucion" && models.CanTransitionWorkOrder(wo.Status, "en_ejecucion") {
+		_, err = tx.Exec(`UPDATE work_orders SET status = 'en_ejecucion', version = version + 1, updated_at = $1 WHERE id = $2`, now, wo.ID)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, nil, nil, err
+	}
+	updatedD, err := r.GetDecisionByID(cur.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	updatedWO, err := r.GetWorkOrderByID(wo.ID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cpA := *approval
+	cpA.ID = appID
+	cpA.DecisionVersion = cur.Version
+	cpA.CreatedAt = now
+	for _, a := range updatedD.Approvals {
+		if a.ID == appID {
+			cpA = a
+			break
+		}
+	}
+	return &cpA, updatedD, updatedWO, nil
+}
+
+// ---------- US-29: Notificaciones Internas en PostgreSQL ----------
+
+func (r *PostgresFieldServiceRepository) CreateNotification(n *models.InternalNotification) (*models.InternalNotification, error) {
+	now := time.Now().UTC()
+	cat := n.Category
+	if cat == "" {
+		cat = "system"
+	}
+	sev := n.Severity
+	if sev == "" {
+		sev = "info"
+	}
+	var id int64
+	err := r.db.QueryRow(`
+		INSERT INTO internal_notifications (
+			user_id, category, severity, title, message, entity_type, entity_id, work_order_id, link_path, is_read, created_at
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,$10)
+		RETURNING id
+	`, n.UserID, cat, sev, n.Title, n.Message, n.EntityType, n.EntityID, n.WorkOrderID, n.LinkPath, now).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	cp := *n
+	cp.ID = id
+	cp.Category = cat
+	cp.Severity = sev
+	cp.CreatedAt = now
+	return &cp, nil
+}
+
+func (r *PostgresFieldServiceRepository) ListUserNotifications(userID int64, unreadOnly bool, limit int) ([]models.InternalNotification, int, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	var unread int
+	_ = r.db.QueryRow(`SELECT COUNT(*) FROM internal_notifications WHERE user_id = $1 AND is_read = false`, userID).Scan(&unread)
+
+	q := `
+		SELECT n.id, n.user_id, n.category, n.severity, n.title, n.message,
+		       COALESCE(n.entity_type, ''), COALESCE(n.entity_id, ''), n.work_order_id,
+		       COALESCE(w.code, ''), COALESCE(n.link_path, ''), n.is_read, n.read_at, n.created_at
+		FROM internal_notifications n
+		LEFT JOIN work_orders w ON w.id = n.work_order_id
+		WHERE n.user_id = $1
+	`
+	if unreadOnly {
+		q += ` AND n.is_read = false`
+	}
+	q += ` ORDER BY n.id DESC LIMIT $2`
+
+	rows, err := r.db.Query(q, userID, limit)
+	if err != nil {
+		return nil, unread, err
+	}
+	defer rows.Close()
+	out := []models.InternalNotification{}
+	for rows.Next() {
+		var n models.InternalNotification
+		var woID sql.NullInt64
+		var readAt sql.NullTime
+		if err := rows.Scan(
+			&n.ID, &n.UserID, &n.Category, &n.Severity, &n.Title, &n.Message,
+			&n.EntityType, &n.EntityID, &woID,
+			&n.WorkOrderCode, &n.LinkPath, &n.IsRead, &readAt, &n.CreatedAt,
+		); err != nil {
+			return nil, unread, err
+		}
+		if woID.Valid {
+			v := woID.Int64
+			n.WorkOrderID = &v
+		}
+		if readAt.Valid {
+			t := readAt.Time.UTC()
+			n.ReadAt = &t
+		}
+		n.CreatedAt = n.CreatedAt.UTC()
+		out = append(out, n)
+	}
+	return out, unread, nil
+}
+
+func (r *PostgresFieldServiceRepository) MarkNotificationRead(userID int64, notificationID int64) error {
+	res, err := r.db.Exec(`
+		UPDATE internal_notifications SET is_read = true, read_at = COALESCE(read_at, $1)
+		WHERE id = $2 AND user_id = $3
+	`, time.Now().UTC(), notificationID, userID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (r *PostgresFieldServiceRepository) MarkAllNotificationsRead(userID int64) (int, error) {
+	res, err := r.db.Exec(`
+		UPDATE internal_notifications SET is_read = true, read_at = COALESCE(read_at, $1)
+		WHERE user_id = $2 AND is_read = false
+	`, time.Now().UTC(), userID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}

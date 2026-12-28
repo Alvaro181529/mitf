@@ -224,6 +224,23 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// US-28: Decisiones Versionadas sobre la OT
+	if len(parts) == 2 && (parts[1] == "decisions" || parts[1] == "decisiones") {
+		switch r.Method {
+		case http.MethodGet:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.listTicketDecisions(w, r, id)
+			})(w, r)
+		case http.MethodPost:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.createTicketDecision(w, r, id)
+			})(w, r)
+		default:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
+		}
+		return
+	}
+
 	sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Ruta de tickets no encontrada"})
 }
 
@@ -649,11 +666,19 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 	}
 	slaStatus, _ := computeTicketSLAWithAnchor(wo, interventions, allEscs, h.loadPoliciesMap(), time.Now().UTC())
 
-	// US-27: Consultas de Mesa Técnica (ocultas para cuentas externas)
+	// US-27 & US-28: Consultas de Mesa Técnica y Decisiones Versionadas (ocultas para cuentas externas)
 	consultations := []models.Consultation{}
+	decisions := []models.Decision{}
+	var delegation *models.DelegationSettings
 	if ac.User.Role != models.RoleExterno {
 		if list, err := h.repo.ListConsultations(&woID, nil, ""); err == nil && list != nil {
 			consultations = list
+		}
+		if list, err := h.repo.ListDecisions(&woID, ""); err == nil && list != nil {
+			decisions = list
+		}
+		if d, err := h.repo.GetDelegationSettings(); err == nil {
+			delegation = &d
 		}
 	}
 
@@ -668,6 +693,8 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		"escalations":         visibleEscs,
 		"sla_status":          slaStatus,
 		"consultations":       consultations,
+		"decisions":           decisions,
+		"delegation":          delegation,
 	})
 }
 

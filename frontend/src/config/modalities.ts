@@ -25,6 +25,7 @@ import {
   HardDrive,
   Smartphone,
   MessageSquarePlus,
+  Briefcase,
   LucideIcon
 } from "lucide-react"
 import { EquipmentModality } from "@/types"
@@ -293,6 +294,13 @@ export const SUPPORTED_MODALITIES: ModalityDefinition[] = [
 ]
 
 export const COMMON_NAV_ITEMS: NavItemConfig[] = [
+  {
+    href: "/management",
+    label: "Panel Dirección",
+    shortLabel: "Dirección",
+    icon: Briefcase,
+    description: "Tablero gerencial (US-29): OT activas, críticas, vencidas, decisiones, escalaciones y autoridad delegada",
+  },
   {
     href: "/field",
     label: "Campo Móvil & OT",

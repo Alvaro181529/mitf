@@ -126,6 +126,21 @@ type FieldServiceRepository interface {
 	RecordConsultationOpinion(op *models.ConsultationOpinion) (*models.ConsultationOpinion, *models.Consultation, error)
 	ResolveConsultation(consultationID int64, resolvedBy int64, resolutionNotes string, moveToPendingDecision bool) (*models.Consultation, *models.WorkOrder, error)
 
+	// Decisiones versionadas y autoridad delegada (US-28 / AC03)
+	GetDelegationSettings() (models.DelegationSettings, error)
+	UpdateDelegationSettings(settings models.DelegationSettings) (models.DelegationSettings, error)
+	CreateDecision(d *models.Decision, moveToPendingDecision bool) (*models.Decision, *models.WorkOrder, error)
+	GetDecisionByID(id int64) (*models.Decision, error)
+	ListDecisions(workOrderID *int64, status string) ([]models.Decision, error)
+	UpdateDecisionProposal(id int64, expectedVersion int, patch *models.Decision) (*models.Decision, int, error)
+	RecordDecisionApproval(approval *models.DecisionApproval, newDecisionStatus string, delegationUsed bool, moveWOToExecution bool) (*models.DecisionApproval, *models.Decision, *models.WorkOrder, error)
+
+	// Notificaciones internas (US-29 / AC03 / AC04)
+	CreateNotification(n *models.InternalNotification) (*models.InternalNotification, error)
+	ListUserNotifications(userID int64, unreadOnly bool, limit int) ([]models.InternalNotification, int, error)
+	MarkNotificationRead(userID int64, notificationID int64) error
+	MarkAllNotificationsRead(userID int64) (int, error)
+
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
 	GetAttachmentByID(id string) (*models.Attachment, error)
@@ -325,6 +340,9 @@ type MemoryFieldServiceRepository struct {
 	nextConsultID    int64
 	nextPartID       int64
 	nextOpinionID    int64
+	nextDecisionID   int64
+	nextApprovalID   int64
+	nextNotifID      int64
 	nextAuditID      int64
 	users            map[int64]*models.User
 	sessions         map[string]*models.UserSession // key: tokenHash
@@ -336,6 +354,9 @@ type MemoryFieldServiceRepository struct {
 	escalations      map[int64]*models.WorkOrderEscalation // key: escalationID
 	escalationAlerts map[string]*models.EscalationAlert    // key: dedupKey
 	consultations    map[int64]*models.Consultation        // key: consultationID
+	delegation       models.DelegationSettings
+	decisions        map[int64]*models.Decision             // key: decisionID
+	notifications    map[int64]*models.InternalNotification // key: notificationID
 	attachments      map[string]*models.Attachment
 	auditEvents      []models.AuditEvent
 }
@@ -352,6 +373,9 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		nextConsultID:    1,
 		nextPartID:       1,
 		nextOpinionID:    1,
+		nextDecisionID:   1,
+		nextApprovalID:   1,
+		nextNotifID:      1,
 		nextAuditID:      1,
 		users:            make(map[int64]*models.User),
 		sessions:         make(map[string]*models.UserSession),
@@ -363,8 +387,16 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		escalations:      make(map[int64]*models.WorkOrderEscalation),
 		escalationAlerts: make(map[string]*models.EscalationAlert),
 		consultations:    make(map[int64]*models.Consultation),
-		attachments:      make(map[string]*models.Attachment),
-		auditEvents:      []models.AuditEvent{},
+		delegation: models.DelegationSettings{
+			Active:              false,
+			TechnicalLimitNotes: "Intervenciones técnicas estándar dentro de inventario; sin compras ni compromisos comerciales.",
+			EconomicLimitNotes:  "Compras, repuestos y compromisos comerciales requieren autorización expresa de Dirección.",
+			UpdatedAt:           time.Now().UTC(),
+		},
+		decisions:     make(map[int64]*models.Decision),
+		notifications: make(map[int64]*models.InternalNotification),
+		attachments:   make(map[string]*models.Attachment),
+		auditEvents:   []models.AuditEvent{},
 	}
 	for _, p := range models.DefaultEscalationPolicies() {
 		cp := p
@@ -1800,6 +1832,312 @@ func (r *MemoryFieldServiceRepository) ResolveConsultation(consultationID int64,
 	retC := r.enrichConsultationLocked(c)
 	retW := r.enrichWorkOrderLocked(wo)
 	return &retC, &retW, nil
+}
+
+// ---------- US-28: Decisiones Versionadas y Autoridad Delegada en Memoria ----------
+
+func (r *MemoryFieldServiceRepository) enrichDelegationLocked() models.DelegationSettings {
+	cp := r.delegation
+	if cp.ActivatedBy != nil {
+		if u, ok := r.users[*cp.ActivatedBy]; ok {
+			cp.ActivatedByName = u.FullName
+		}
+	}
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) GetDelegationSettings() (models.DelegationSettings, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.enrichDelegationLocked(), nil
+}
+
+func (r *MemoryFieldServiceRepository) UpdateDelegationSettings(settings models.DelegationSettings) (models.DelegationSettings, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := settings
+	cp.UpdatedAt = time.Now().UTC()
+	if strings.TrimSpace(cp.TechnicalLimitNotes) == "" {
+		cp.TechnicalLimitNotes = r.delegation.TechnicalLimitNotes
+	}
+	if strings.TrimSpace(cp.EconomicLimitNotes) == "" {
+		cp.EconomicLimitNotes = r.delegation.EconomicLimitNotes
+	}
+	r.delegation = cp
+	return r.enrichDelegationLocked(), nil
+}
+
+func (r *MemoryFieldServiceRepository) enrichDecisionLocked(d *models.Decision) models.Decision {
+	cp := *d
+	if wo, ok := r.workOrders[cp.WorkOrderID]; ok {
+		cp.WorkOrderCode = wo.Code
+		cp.WorkOrderTitle = wo.Title
+	}
+	if u, ok := r.users[cp.CreatedBy]; ok {
+		cp.CreatedByName = u.FullName
+	}
+	if cp.ExecutorUserID != nil {
+		if u, ok := r.users[*cp.ExecutorUserID]; ok {
+			cp.ExecutorUserName = u.FullName
+		}
+	}
+	if cp.ResolvedBy != nil {
+		if u, ok := r.users[*cp.ResolvedBy]; ok {
+			cp.ResolvedByName = u.FullName
+		}
+	}
+	apps := make([]models.DecisionApproval, len(d.Approvals))
+	for i, a := range d.Approvals {
+		aa := a
+		if u, ok := r.users[aa.ApproverID]; ok {
+			aa.ApproverName = u.FullName
+			aa.ApproverRole = string(u.Role)
+		}
+		apps[i] = aa
+	}
+	cp.Approvals = apps
+	cp.Summary = models.ComputeDecisionSummary(&cp, r.enrichDelegationLocked(), time.Now().UTC())
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) CreateDecision(d *models.Decision, moveToPendingDecision bool) (*models.Decision, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wo, ok := r.workOrders[d.WorkOrderID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cp := *d
+	cp.ID = r.nextDecisionID
+	r.nextDecisionID++
+	cp.Version = 1
+	if cp.Scope == "" {
+		cp.Scope = "tecnica"
+	}
+	cp.Status = "pending_approval"
+	cp.Approvals = []models.DecisionApproval{}
+	cp.CreatedAt = now
+	cp.UpdatedAt = now
+	r.decisions[cp.ID] = &cp
+
+	if moveToPendingDecision && wo.Status != "pendiente_decision" && models.CanTransitionWorkOrder(wo.Status, "pendiente_decision") {
+		wo.Status = "pendiente_decision"
+		wo.Version++
+		wo.UpdatedAt = now
+	}
+	retD := r.enrichDecisionLocked(&cp)
+	retW := r.enrichWorkOrderLocked(wo)
+	return &retD, &retW, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetDecisionByID(id int64) (*models.Decision, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	d, ok := r.decisions[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ret := r.enrichDecisionLocked(d)
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListDecisions(workOrderID *int64, status string) ([]models.Decision, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	st := strings.ToLower(strings.TrimSpace(status))
+	out := make([]models.Decision, 0)
+	for _, d := range r.decisions {
+		if workOrderID != nil && d.WorkOrderID != *workOrderID {
+			continue
+		}
+		if st != "" && !strings.EqualFold(d.Status, st) {
+			continue
+		}
+		out = append(out, r.enrichDecisionLocked(d))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) UpdateDecisionProposal(id int64, expectedVersion int, patch *models.Decision) (*models.Decision, int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.decisions[id]
+	if !ok {
+		return nil, 0, ErrNotFound
+	}
+	if expectedVersion > 0 && d.Version != expectedVersion {
+		return nil, 0, fmt.Errorf("%w: versión esperada %d, versión actual %d", ErrVersionConflict, expectedVersion, d.Version)
+	}
+	now := time.Now().UTC()
+	d.Version++
+	if strings.TrimSpace(patch.Proposal) != "" {
+		d.Proposal = strings.TrimSpace(patch.Proposal)
+	}
+	if strings.TrimSpace(patch.Scope) != "" {
+		d.Scope = strings.ToLower(strings.TrimSpace(patch.Scope))
+	}
+	if patch.Conditions != "" {
+		d.Conditions = strings.TrimSpace(patch.Conditions)
+	}
+	if patch.VerificationCriteria != "" {
+		d.VerificationCriteria = strings.TrimSpace(patch.VerificationCriteria)
+	}
+	if patch.ExecutorUserID != nil {
+		d.ExecutorUserID = patch.ExecutorUserID
+	}
+	if patch.ExecutionDueAt != nil {
+		d.ExecutionDueAt = patch.ExecutionDueAt
+	}
+	d.RequiresFinancialAuth = patch.RequiresFinancialAuth || d.Scope == "economica" || d.Scope == "excepcion"
+	d.Status = "pending_approval"
+	d.DelegationUsed = false
+	d.ResolvedBy = nil
+	d.ResolvedAt = nil
+	d.UpdatedAt = now
+
+	// Regla crítica US-28 / AC03: editar una propuesta invalida TODAS las aprobaciones previas
+	invalidated := 0
+	reason := fmt.Sprintf("Propuesta editada a nueva versión v%d", d.Version)
+	for i := range d.Approvals {
+		if !d.Approvals[i].Invalidated {
+			d.Approvals[i].Invalidated = true
+			d.Approvals[i].InvalidatedReason = reason
+			invalidated++
+		}
+	}
+	ret := r.enrichDecisionLocked(d)
+	return &ret, invalidated, nil
+}
+
+func (r *MemoryFieldServiceRepository) RecordDecisionApproval(approval *models.DecisionApproval, newDecisionStatus string, delegationUsed bool, moveWOToExecution bool) (*models.DecisionApproval, *models.Decision, *models.WorkOrder, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	d, ok := r.decisions[approval.DecisionID]
+	if !ok {
+		return nil, nil, nil, ErrNotFound
+	}
+	wo, ok := r.workOrders[d.WorkOrderID]
+	if !ok {
+		return nil, nil, nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	cpA := *approval
+	cpA.ID = r.nextApprovalID
+	r.nextApprovalID++
+	cpA.DecisionVersion = d.Version
+	cpA.CreatedAt = now
+	if u, exists := r.users[cpA.ApproverID]; exists {
+		cpA.ApproverName = u.FullName
+		cpA.ApproverRole = string(u.Role)
+	}
+	d.Approvals = append(d.Approvals, cpA)
+
+	if strings.TrimSpace(newDecisionStatus) != "" {
+		d.Status = strings.ToLower(strings.TrimSpace(newDecisionStatus))
+		if d.Status == "approved" || d.Status == "rejected" {
+			uid := cpA.ApproverID
+			d.ResolvedBy = &uid
+			d.ResolvedAt = &now
+		}
+	}
+	if delegationUsed {
+		d.DelegationUsed = true
+	}
+	d.UpdatedAt = now
+
+	if moveWOToExecution && wo.Status != "en_ejecucion" && models.CanTransitionWorkOrder(wo.Status, "en_ejecucion") {
+		wo.Status = "en_ejecucion"
+		wo.Version++
+		wo.UpdatedAt = now
+	}
+	retD := r.enrichDecisionLocked(d)
+	retW := r.enrichWorkOrderLocked(wo)
+	return &cpA, &retD, &retW, nil
+}
+
+// ---------- US-29: Notificaciones Internas en Memoria ----------
+
+func (r *MemoryFieldServiceRepository) CreateNotification(n *models.InternalNotification) (*models.InternalNotification, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	cp := *n
+	cp.ID = r.nextNotifID
+	r.nextNotifID++
+	if cp.Category == "" {
+		cp.Category = "system"
+	}
+	if cp.Severity == "" {
+		cp.Severity = "info"
+	}
+	cp.CreatedAt = time.Now().UTC()
+	if cp.WorkOrderID != nil {
+		if wo, ok := r.workOrders[*cp.WorkOrderID]; ok {
+			cp.WorkOrderCode = wo.Code
+		}
+	}
+	r.notifications[cp.ID] = &cp
+	ret := cp
+	return &ret, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListUserNotifications(userID int64, unreadOnly bool, limit int) ([]models.InternalNotification, int, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	all := make([]models.InternalNotification, 0)
+	unread := 0
+	for _, n := range r.notifications {
+		if n.UserID != userID {
+			continue
+		}
+		if !n.IsRead {
+			unread++
+		}
+		if unreadOnly && n.IsRead {
+			continue
+		}
+		all = append(all, *n)
+	}
+	sort.Slice(all, func(i, j int) bool { return all[i].ID > all[j].ID })
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, unread, nil
+}
+
+func (r *MemoryFieldServiceRepository) MarkNotificationRead(userID int64, notificationID int64) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n, ok := r.notifications[notificationID]
+	if !ok || n.UserID != userID {
+		return ErrNotFound
+	}
+	if !n.IsRead {
+		now := time.Now().UTC()
+		n.IsRead = true
+		n.ReadAt = &now
+	}
+	return nil
+}
+
+func (r *MemoryFieldServiceRepository) MarkAllNotificationsRead(userID int64) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := time.Now().UTC()
+	count := 0
+	for _, n := range r.notifications {
+		if n.UserID == userID && !n.IsRead {
+			n.IsRead = true
+			t := now
+			n.ReadAt = &t
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (r *MemoryFieldServiceRepository) RecordAuditEvent(ev *models.AuditEvent) error {

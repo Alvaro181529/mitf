@@ -194,6 +194,22 @@ func (h *TicketsHandler) createTicketConsultation(w http.ResponseWriter, r *http
 		"new_work_order_status": updatedWO.Status,
 	})
 
+	woID := workOrderID
+	partNotify := make([]int64, 0, len(created.Participants))
+	for _, p := range created.Participants {
+		partNotify = append(partNotify, p.UserID)
+	}
+	h.notifyUsers(partNotify, models.InternalNotification{
+		Category:    "consultation",
+		Severity:    "info",
+		Title:       "Nueva consulta en Mesa Técnica — " + wo.Code,
+		Message:     ac.User.FullName + " abrió una consulta: " + created.Question,
+		EntityType:  "consultation",
+		EntityID:    strconv.FormatInt(created.ID, 10),
+		WorkOrderID: &woID,
+		LinkPath:    "/field/tickets/" + strconv.FormatInt(workOrderID, 10),
+	})
+
 	sendJSON(w, http.StatusCreated, map[string]interface{}{
 		"message":    "Consulta abierta en la Mesa Técnica",
 		"data":       created,

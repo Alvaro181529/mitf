@@ -764,6 +764,193 @@ func ComputeConsultationSummary(c *Consultation, now time.Time) ConsultationSumm
 	return s
 }
 
+// ============================================================================
+// US-28: Decisiones Versionadas y Autoridad Delegada (AC03)
+// ============================================================================
+
+// NormalizeDecisionScope valida el alcance de la decisión (tecnica | economica | excepcion).
+func NormalizeDecisionScope(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "tecnica":
+		return "tecnica", true
+	case "economica", "excepcion":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// DelegationSettings controla si la autoridad delegada dual (Jhonathan + Walter) está activa.
+type DelegationSettings struct {
+	Active              bool       `json:"active"`
+	ActivatedBy         *int64     `json:"activated_by,omitempty"`
+	ActivatedByName     string     `json:"activated_by_name,omitempty"`
+	Reason              string     `json:"reason,omitempty"`
+	ValidUntil          *time.Time `json:"valid_until,omitempty"`
+	TechnicalLimitNotes string     `json:"technical_limit_notes,omitempty"`
+	EconomicLimitNotes  string     `json:"economic_limit_notes,omitempty"`
+	UpdatedAt           time.Time  `json:"updated_at"`
+}
+
+// IsDelegationEffectivelyActive verifica bandera activa y vigencia temporal (si aplica).
+func (d DelegationSettings) IsEffectivelyActive(now time.Time) bool {
+	if !d.Active {
+		return false
+	}
+	if d.ValidUntil != nil && now.After(*d.ValidUntil) {
+		return false
+	}
+	return true
+}
+
+// DecisionApproval registra cada aprobación o rechazo explícito sobre una versión específica de decisión.
+// Si se edita la propuesta, las aprobaciones de versiones previas quedan marcadas invalidated=true.
+type DecisionApproval struct {
+	ID                int64     `json:"id"`
+	DecisionID        int64     `json:"decision_id"`
+	DecisionVersion   int       `json:"decision_version"`
+	ApproverID        int64     `json:"approver_id"`
+	ApproverName      string    `json:"approver_name,omitempty"`
+	ApproverRole      string    `json:"approver_role,omitempty"`
+	Resolution        string    `json:"resolution"` // approved, rejected
+	Comment           string    `json:"comment,omitempty"`
+	Delegated         bool      `json:"delegated"`
+	Invalidated       bool      `json:"invalidated"`
+	InvalidatedReason string    `json:"invalidated_reason,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// DecisionSummary sintetiza el estado de quórum y autoridad de la decisión vigente.
+type DecisionSummary struct {
+	CurrentVersion        int      `json:"current_version"`
+	ValidApprovalCount    int      `json:"valid_approval_count"`
+	RequiredApprovals     int      `json:"required_approvals"`
+	InvalidatedCount      int      `json:"invalidated_count"`
+	DelegationActive      bool     `json:"delegation_active"`
+	RequiresDirectionOnly bool     `json:"requires_direction_only"`
+	CanExecute            bool     `json:"can_execute"`
+	EscalatedToDirection  bool     `json:"escalated_to_direction"`
+	ApprovedRoles         []string `json:"approved_roles"`
+}
+
+// Decision representa una decisión técnica/económica versionada vinculada a una OT.
+type Decision struct {
+	ID                    int64              `json:"id"`
+	WorkOrderID           int64              `json:"work_order_id"`
+	WorkOrderCode         string             `json:"work_order_code,omitempty"`
+	WorkOrderTitle        string             `json:"work_order_title,omitempty"`
+	ConsultationID        *int64             `json:"consultation_id,omitempty"`
+	Version               int                `json:"version"`
+	Proposal              string             `json:"proposal"`
+	Scope                 string             `json:"scope"` // tecnica, economica, excepcion
+	Conditions            string             `json:"conditions,omitempty"`
+	VerificationCriteria  string             `json:"verification_criteria,omitempty"`
+	ExecutorUserID        *int64             `json:"executor_user_id,omitempty"`
+	ExecutorUserName      string             `json:"executor_user_name,omitempty"`
+	ExecutionDueAt        *time.Time         `json:"execution_due_at,omitempty"`
+	RequiresFinancialAuth bool               `json:"requires_financial_auth"`
+	DelegationUsed        bool               `json:"delegation_used"`
+	Status                string             `json:"status"` // pending_approval, approved, rejected, escalated_disagreement
+	CreatedBy             int64              `json:"created_by"`
+	CreatedByName         string             `json:"created_by_name,omitempty"`
+	ResolvedBy            *int64             `json:"resolved_by,omitempty"`
+	ResolvedByName        string             `json:"resolved_by_name,omitempty"`
+	ResolvedAt            *time.Time         `json:"resolved_at,omitempty"`
+	Approvals             []DecisionApproval `json:"approvals"`
+	Summary               DecisionSummary    `json:"summary"`
+	CreatedAt             time.Time          `json:"created_at"`
+	UpdatedAt             time.Time          `json:"updated_at"`
+}
+
+// ComputeDecisionSummary evalúa aprobaciones válidas de la versión actual, invalidadas y quórum requerido.
+func ComputeDecisionSummary(d *Decision, delegation DelegationSettings, now time.Time) DecisionSummary {
+	delegActive := delegation.IsEffectivelyActive(now)
+	requiresDirOnly := d.Scope == "economica" || d.Scope == "excepcion" || d.RequiresFinancialAuth || !delegActive
+	reqCount := 1
+	if !requiresDirOnly {
+		reqCount = 2 // AC03: con delegación activa se exigen 2 aprobaciones explícitas (Campo + Continuidad)
+	}
+	s := DecisionSummary{
+		CurrentVersion:        d.Version,
+		RequiredApprovals:     reqCount,
+		DelegationActive:      delegActive,
+		RequiresDirectionOnly: requiresDirOnly,
+		CanExecute:            d.Status == "approved",
+		EscalatedToDirection:  d.Status == "escalated_disagreement",
+		ApprovedRoles:         []string{},
+	}
+	seenRoles := map[string]bool{}
+	for _, a := range d.Approvals {
+		if a.Invalidated || a.DecisionVersion != d.Version {
+			s.InvalidatedCount++
+			continue
+		}
+		if a.Resolution == "approved" {
+			s.ValidApprovalCount++
+			if a.ApproverRole != "" && !seenRoles[a.ApproverRole] {
+				seenRoles[a.ApproverRole] = true
+				s.ApprovedRoles = append(s.ApprovedRoles, a.ApproverRole)
+			}
+		}
+	}
+	return s
+}
+
+// ============================================================================
+// US-29: Notificaciones Internas y Panel Gerencial de Dirección (AC03, AC04)
+// ============================================================================
+
+type InternalNotification struct {
+	ID            int64      `json:"id"`
+	UserID        int64      `json:"user_id"`
+	Category      string     `json:"category"` // decision, escalation, consultation, sla, handoff, system
+	Severity      string     `json:"severity"` // info, warning, critical
+	Title         string     `json:"title"`
+	Message       string     `json:"message"`
+	EntityType    string     `json:"entity_type,omitempty"`
+	EntityID      string     `json:"entity_id,omitempty"`
+	WorkOrderID   *int64     `json:"work_order_id,omitempty"`
+	WorkOrderCode string     `json:"work_order_code,omitempty"`
+	LinkPath      string     `json:"link_path,omitempty"`
+	IsRead        bool       `json:"is_read"`
+	ReadAt        *time.Time `json:"read_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+}
+
+type ManagementKPIs struct {
+	ActiveTickets           int     `json:"active_tickets"`
+	TotalTickets            int     `json:"total_tickets"`
+	CriticalP1Tickets       int     `json:"critical_p1_tickets"`
+	OverdueTickets          int     `json:"overdue_tickets"`
+	NoFollowupTickets       int     `json:"no_followup_tickets"`
+	PendingDecisionsCount   int     `json:"pending_decisions_count"`
+	EscalatedDisagreements  int     `json:"escalated_disagreements"`
+	OpenEscalationsCount    int     `json:"open_escalations_count"`
+	OpenConsultationsCount  int     `json:"open_consultations_count"`
+	SLABreachedCount        int     `json:"sla_breached_count"`
+	AvgFirstResponseMinutes float64 `json:"avg_first_response_minutes"`
+	AvgResolutionHours      float64 `json:"avg_resolution_hours"`
+}
+
+type ManagementAttentionTicket struct {
+	WorkOrder        WorkOrder       `json:"work_order"`
+	SLAStatus        TicketSLAStatus `json:"sla_status"`
+	HasNoFollowup    bool            `json:"has_no_followup"`
+	AttentionReasons []string        `json:"attention_reasons"`
+}
+
+type ManagementDashboard struct {
+	GeneratedAt      time.Time                   `json:"generated_at"`
+	Delegation       DelegationSettings          `json:"delegation"`
+	KPIs             ManagementKPIs              `json:"kpis"`
+	ByStatus         map[string]int              `json:"by_status"`
+	ByPriority       map[string]int              `json:"by_priority"`
+	ByOrigin         map[string]int              `json:"by_origin"`
+	PendingDecisions []Decision                  `json:"pending_decisions"`
+	OpenEscalations  []WorkOrderEscalation       `json:"open_escalations"`
+	AttentionTickets []ManagementAttentionTicket `json:"attention_tickets"`
+}
+
 func NormalizeInterventionType(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":

@@ -62,6 +62,19 @@ export function canAccessRoute(
     }
   }
 
+  // Panel Gerencial de Dirección y Autoridad Delegada (US-28 / US-29): SOLO Dirección (Manuel) y Super Administrador
+  if (pathname === "/management" || pathname.startsWith("/management/")) {
+    if (has("decisions:delegate")) {
+      return { allowed: true }
+    }
+    return {
+      allowed: false,
+      requiredPermission: "decisions:delegate",
+      reason:
+        "El Panel Gerencial de Dirección y control de autoridad delegada está restringido a Dirección (Manuel) y Super Administrador.",
+    }
+  }
+
   // Operación de Campo PWA (US-21 / US-22): Inicio, Tickets, Avances y Guías
   if (pathname === "/field/new") {
     if (has("work_orders:create")) {

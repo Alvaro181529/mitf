@@ -255,6 +255,77 @@ const FieldServiceMigrationSQL = `
 	CREATE INDEX IF NOT EXISTS idx_consultation_opinions_consultation ON consultation_opinions(consultation_id);
 
 	-- =====================================================================
+	-- US-28: Decisiones Versionadas y Autoridad Delegada (AC03)
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS delegation_settings (
+		id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+		active BOOLEAN NOT NULL DEFAULT false,
+		activated_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		reason TEXT DEFAULT '',
+		valid_until TIMESTAMP WITH TIME ZONE,
+		technical_limit_notes TEXT DEFAULT 'Intervenciones técnicas estándar dentro de inventario; sin compras ni compromisos comerciales.',
+		economic_limit_notes TEXT DEFAULT 'Compras, repuestos y compromisos comerciales requieren autorización expresa de Dirección.',
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+
+	CREATE TABLE IF NOT EXISTS decisions (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		consultation_id BIGINT REFERENCES consultations(id) ON DELETE SET NULL,
+		version INT NOT NULL DEFAULT 1,
+		proposal TEXT NOT NULL,
+		scope VARCHAR(30) NOT NULL DEFAULT 'tecnica' CHECK (scope IN ('tecnica', 'economica', 'excepcion')),
+		conditions TEXT DEFAULT '',
+		verification_criteria TEXT DEFAULT '',
+		executor_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		execution_due_at TIMESTAMP WITH TIME ZONE,
+		requires_financial_auth BOOLEAN NOT NULL DEFAULT false,
+		delegation_used BOOLEAN NOT NULL DEFAULT false,
+		status VARCHAR(40) NOT NULL DEFAULT 'pending_approval',
+		created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		resolved_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		resolved_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_decisions_wo ON decisions(work_order_id);
+	CREATE INDEX IF NOT EXISTS idx_decisions_status ON decisions(status);
+
+	CREATE TABLE IF NOT EXISTS decision_approvals (
+		id BIGSERIAL PRIMARY KEY,
+		decision_id BIGINT NOT NULL REFERENCES decisions(id) ON DELETE CASCADE,
+		decision_version INT NOT NULL,
+		approver_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		resolution VARCHAR(20) NOT NULL CHECK (resolution IN ('approved', 'rejected')),
+		comment TEXT DEFAULT '',
+		delegated BOOLEAN NOT NULL DEFAULT false,
+		invalidated BOOLEAN NOT NULL DEFAULT false,
+		invalidated_reason TEXT DEFAULT '',
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_decision_approvals_decision ON decision_approvals(decision_id);
+
+	-- =====================================================================
+	-- US-29: Bandeja de Notificaciones Internas
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS internal_notifications (
+		id BIGSERIAL PRIMARY KEY,
+		user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		category VARCHAR(40) NOT NULL DEFAULT 'system',
+		severity VARCHAR(20) NOT NULL DEFAULT 'info',
+		title VARCHAR(200) NOT NULL,
+		message TEXT NOT NULL,
+		entity_type VARCHAR(60) DEFAULT '',
+		entity_id VARCHAR(80) DEFAULT '',
+		work_order_id BIGINT REFERENCES work_orders(id) ON DELETE SET NULL,
+		link_path VARCHAR(255) DEFAULT '',
+		is_read BOOLEAN NOT NULL DEFAULT false,
+		read_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_internal_notifications_user ON internal_notifications(user_id, is_read, created_at DESC);
+
+	-- =====================================================================
 	-- US-20: Almacenamiento Privado de Evidencias (attachments)
 	-- =====================================================================
 	CREATE TABLE IF NOT EXISTS attachments (

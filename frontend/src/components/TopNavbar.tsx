@@ -8,6 +8,7 @@ import { Menu, Server, Magnet, Activity, LogIn, LogOut, ShieldCheck } from "luci
 import Link from "next/link"
 import { SUPPORTED_MODALITIES } from "@/config/modalities"
 import { EquipmentModality } from "@/types"
+import { NotificationBell } from "@/components/NotificationBell"
 
 export function TopNavbar() {
   const pathname = usePathname()
@@ -191,6 +192,12 @@ export function TopNavbar() {
       return {
         title: "Visor Forense de Registros & Trazabilidad",
         desc: "Filtros en vivo por categoría de alarma, estudio y código Ermes con inspección del registro original",
+      }
+    }
+    if (pathname?.startsWith("/management")) {
+      return {
+        title: "Panel Gerencial de Dirección",
+        desc: "Seguimiento ejecutivo de OT, decisiones pendientes, autoridad delegada y escalaciones (US-28 / US-29)",
       }
     }
     if (pathname?.startsWith("/telemetry")) {
@@ -380,6 +387,9 @@ export function TopNavbar() {
           </div>
         )
         )}
+
+        {/* Bandeja de Notificaciones Internas (US-29) */}
+        <NotificationBell />
 
         {/* Indicador de Sesión Individual / RBAC (US-18) */}
         {isAuthenticated && user ? (
