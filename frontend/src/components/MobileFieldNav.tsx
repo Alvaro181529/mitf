@@ -71,12 +71,17 @@ export function MobileFieldNav() {
     return hasPermission(tab.requiresPerm)
   })
 
+  if (visibleTabs.length === 0) return null
+
   return (
     <nav
       aria-label="Navegación móvil de campo"
-      className="fixed bottom-0 inset-x-0 z-40 lg:hidden border-t border-slate-800/90 bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_24px_rgba(0,0,0,0.6)]"
+      className="fixed bottom-0 left-0 right-0 z-40 lg:hidden w-full max-w-full overflow-x-hidden border-t border-slate-800/90 bg-slate-950/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] shadow-[0_-4px_24px_rgba(0,0,0,0.6)]"
     >
-      <div className="grid max-w-xl mx-auto" style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}>
+      <div
+        className="grid w-full max-w-xl mx-auto px-1"
+        style={{ gridTemplateColumns: `repeat(${visibleTabs.length}, minmax(0, 1fr))` }}
+      >
         {visibleTabs.map((tab) => {
           const Icon = tab.icon
           const active = tab.isActive(pathname)
@@ -84,7 +89,7 @@ export function MobileFieldNav() {
             <Link
               key={tab.href}
               href={tab.href}
-              className={`flex flex-col items-center justify-center gap-1 py-2.5 min-h-[60px] text-[11px] font-semibold transition-colors select-none active:scale-95 ${
+              className={`min-w-0 w-full overflow-hidden flex flex-col items-center justify-center gap-0.5 py-2 px-0.5 min-h-[56px] font-semibold transition-colors select-none active:scale-95 ${
                 active
                   ? "text-cyan-300 bg-cyan-950/40"
                   : tab.highlight
@@ -93,7 +98,7 @@ export function MobileFieldNav() {
               }`}
             >
               <span
-                className={`p-1.5 rounded-xl transition-colors ${
+                className={`p-1.5 rounded-xl transition-colors shrink-0 ${
                   active
                     ? "bg-cyan-600/25 text-cyan-300 border border-cyan-500/40"
                     : tab.highlight
@@ -101,9 +106,11 @@ export function MobileFieldNav() {
                     : ""
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon className="w-[18px] h-[18px] sm:w-5 sm:h-5" />
               </span>
-              <span className="leading-none">{tab.label}</span>
+              <span className="text-[10px] sm:text-[11px] leading-tight truncate max-w-full px-0.5">
+                {tab.label}
+              </span>
             </Link>
           )
         })}

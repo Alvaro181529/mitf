@@ -80,19 +80,19 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const fallbackRoute = getDefaultRouteForRole(user.role)
 
   return (
-    <div className="min-h-screen bg-[#090d16] text-slate-100 flex flex-col">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-[#090d16] text-slate-100 flex flex-col">
       {/* Sidebar Fija filtrada por permisos */}
       <Sidebar />
 
       {/* Contenedor Principal adaptable a la barra lateral */}
       <div
-        className={`flex-1 flex flex-col transition-all duration-300 ease-in-out ${
+        className={`flex-1 min-w-0 w-full max-w-full flex flex-col transition-all duration-300 ease-in-out ${
           sidebarCollapsed ? "lg:pl-20" : "lg:pl-64"
         }`}
       >
         <TopNavbar />
 
-        <main className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-24 lg:pb-6">
+        <main className="flex-1 min-w-0 w-full max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-6 pb-[calc(5.25rem+env(safe-area-inset-bottom))] lg:pb-6">
           {routeAccess.allowed ? (
             children
           ) : (

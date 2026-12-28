@@ -275,168 +275,176 @@ export function TopNavbar() {
   const headerInfo = getHeaderInfo()
 
   return (
-    <header className="sticky top-0 z-30 h-16 w-full border-b border-slate-800/80 bg-slate-950/80 backdrop-blur-md px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4 overflow-hidden">
-      {/* Columna Izquierda: Botón Mobile + Título y Descripción con truncado elástico */}
-      <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
-        {/* Toggle mobile sidebar */}
-        <button
-          type="button"
-          onClick={() => setMobileMenuOpen(true)}
-          className="lg:hidden p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-slate-800 shrink-0"
-          title="Abrir menú"
-        >
-          <Menu className="h-5 w-5" />
-        </button>
-
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
-            <h1
-              className="text-sm sm:text-base lg:text-lg font-bold text-slate-100 truncate"
-              title={headerInfo.title}
-            >
-              {headerInfo.title}
-            </h1>
-            <span
-              className={`text-[9px] sm:text-[10px] px-1.5 sm:px-2 py-0.5 rounded font-mono font-semibold border shrink-0 ${
-                effectiveModality === "MRI"
-                  ? "bg-purple-950/80 text-purple-300 border-purple-800/80"
-                  : "bg-cyan-950/80 text-cyan-300 border-cyan-800/80"
-              }`}
-            >
-              {effectiveModality}
-            </span>
-          </div>
-          <p
-            className="text-[11px] sm:text-xs text-slate-400 truncate hidden sm:block"
-            title={headerInfo.desc}
-          >
-            {headerInfo.desc}
-          </p>
-        </div>
-      </div>
-
-      {/* Columna Derecha: Switcher + Indicador de Servidor */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
-        {/* Switcher Rápido de Modalidad en el Header (solo internos con telemetry:read) */}
-        {canReadTelemetry && (
-        <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5 shrink-0">
+    <header className="sticky top-0 z-30 w-full max-w-full border-b border-slate-800/80 bg-slate-950/85 backdrop-blur-md pt-[env(safe-area-inset-top)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+      <div className="h-14 sm:h-16 w-full max-w-full px-2.5 sm:px-4 lg:px-6 flex items-center justify-between gap-1.5 sm:gap-3">
+        {/* Columna Izquierda: Botón Mobile + Título y Descripción con truncado elástico */}
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
+          {/* Toggle mobile sidebar */}
           <button
             type="button"
-            onClick={() => handleSwitchModality("CT")}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
-              effectiveModality === "CT"
-                ? "bg-cyan-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-            title="Cambiar a vista de Tomógrafo CT"
+            onClick={() => setMobileMenuOpen(true)}
+            className="lg:hidden p-1.5 sm:p-2 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-900 border border-slate-800 shrink-0"
+            title="Abrir menú"
+            aria-label="Abrir menú"
           >
-            <Activity className="h-3.5 w-3.5" />
-            <span>Tomógrafo</span>
+            <Menu className="h-5 w-5" />
           </button>
-          <button
-            type="button"
-            onClick={() => handleSwitchModality("MRI")}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
-              effectiveModality === "MRI"
-                ? "bg-purple-600 text-white shadow-sm"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-            title="Cambiar a vista de Resonador Magnético MRI"
-          >
-            <Magnet className="h-3.5 w-3.5" />
-            <span>Resonador</span>
-          </button>
-        </div>
-        )}
 
-        {/* Indicador de Servidor Activo (solo internos con telemetry:read) */}
-        {canReadTelemetry && (
-        canManageAdmin ? (
-          <Link
-            href="/servers"
-            className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
-            title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label}) — Clic para administrar servidores SSH`}
-          >
-            <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
-            <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
-            <strong className={`${statusStyles.textColor} font-semibold truncate`}>
-              {displayedHost}{displayedPort}
-            </strong>
-            <span className="text-slate-400 hidden xl:inline truncate max-w-[120px]">{displayedName}</span>
-            <span
-              className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
-            >
-              {statusStyles.badgeText}
-            </span>
-            <Server className="w-3.5 h-3.5 text-slate-500 shrink-0 ml-0.5" />
-          </Link>
-        ) : (
-          <div
-            className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 shadow-sm shrink-0 max-w-[190px] sm:max-w-[280px] lg:max-w-none`}
-            title={`Equipo activo: ${displayedName || currentModalityConfig.name} (${statusStyles.label})`}
-          >
-            <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
-            <strong className={`${statusStyles.textColor} font-semibold truncate`}>
-              {currentConfig?.name || currentModalityConfig.defaultModel}
-            </strong>
-            <span
-              className={`text-[9px] sm:text-[10px] px-1 sm:px-1.5 py-0.5 rounded border hidden sm:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
-            >
-              {statusStyles.badgeText}
-            </span>
-          </div>
-        )
-        )}
-
-        {/* Bandeja de Notificaciones Internas (US-29) */}
-        <NotificationBell />
-
-        {/* Indicador de Sesión Individual / RBAC (US-18) */}
-        {isAuthenticated && user ? (
-          <div className="flex items-center gap-1.5 shrink-0">
-            {canManageAdmin ? (
-              <Link
-                href="/access"
-                className="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 px-2.5 py-1.5 rounded-lg text-slate-200 transition-colors"
-                title={`${user.full_name} (${user.role_label}) — Administrar usuarios, RBAC y auditoría`}
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
+              <h1
+                className="text-[13px] sm:text-base lg:text-lg font-bold text-slate-100 truncate min-w-0"
+                title={headerInfo.title}
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
-                <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
-                  {user.role}
+                {headerInfo.title}
+              </h1>
+              <span
+                className={`hidden sm:inline-flex text-[10px] px-2 py-0.5 rounded font-mono font-semibold border shrink-0 ${
+                  effectiveModality === "MRI"
+                    ? "bg-purple-950/80 text-purple-300 border-purple-800/80"
+                    : "bg-cyan-950/80 text-cyan-300 border-cyan-800/80"
+                }`}
+              >
+                {effectiveModality}
+              </span>
+            </div>
+            <p
+              className="text-[11px] sm:text-xs text-slate-400 truncate hidden sm:block"
+              title={headerInfo.desc}
+            >
+              {headerInfo.desc}
+            </p>
+          </div>
+        </div>
+
+        {/* Columna Derecha: compacta en iPhone (<640px) y completa en escritorio */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
+          {/* Switcher Rápido de Modalidad en el Header (solo internos con telemetry:read) */}
+          {canReadTelemetry && (
+            <div className="hidden md:flex items-center bg-slate-900/90 border border-slate-800 rounded-lg p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => handleSwitchModality("CT")}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                  effectiveModality === "CT"
+                    ? "bg-cyan-600 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="Cambiar a vista de Tomógrafo CT"
+              >
+                <Activity className="h-3.5 w-3.5" />
+                <span>Tomógrafo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSwitchModality("MRI")}
+                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-semibold transition-all ${
+                  effectiveModality === "MRI"
+                    ? "bg-purple-600 text-white shadow-sm"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+                title="Cambiar a vista de Resonador Magnético MRI"
+              >
+                <Magnet className="h-3.5 w-3.5" />
+                <span>Resonador</span>
+              </button>
+            </div>
+          )}
+
+          {/* Indicador de Servidor Activo: compacto (solo punto + icono) en iPhone, completo desde sm */}
+          {canReadTelemetry &&
+            (canManageAdmin ? (
+              <Link
+                href="/servers"
+                className={`flex items-center gap-1.5 sm:gap-2 text-xs bg-slate-900/90 hover:bg-slate-800/90 border ${statusStyles.borderColor} px-2 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 transition-colors shadow-sm shrink-0 sm:max-w-[240px] lg:max-w-none`}
+                title={`Servidor: ${displayedHost}${displayedPort}${displayedName} (${statusStyles.label}) — Clic para administrar servidores SSH`}
+              >
+                <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
+                <span className="hidden xl:inline text-slate-400 shrink-0">Servidor:</span>
+                <strong className={`hidden sm:inline ${statusStyles.textColor} font-semibold truncate`}>
+                  {displayedHost}
+                  {displayedPort}
+                </strong>
+                <span className="text-slate-400 hidden xl:inline truncate max-w-[120px]">{displayedName}</span>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded border hidden md:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
+                >
+                  {statusStyles.badgeText}
                 </span>
+                <Server className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </Link>
             ) : (
               <div
-                className="flex items-center gap-1.5 text-xs bg-slate-900/90 border border-slate-800 px-2.5 py-1.5 rounded-lg text-slate-200"
-                title={`${user.full_name} (${user.role_label})`}
+                className={`hidden sm:flex items-center gap-2 text-xs bg-slate-900/90 border ${statusStyles.borderColor} px-2.5 sm:px-3 py-1.5 rounded-lg font-mono text-slate-300 shadow-sm shrink-0 max-w-[220px] lg:max-w-none`}
+                title={`Equipo activo: ${displayedName || currentModalityConfig.name} (${statusStyles.label})`}
               >
-                <ShieldCheck className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-                <span className="font-mono font-semibold max-w-[90px] truncate">{user.username}</span>
-                <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                  {user.role}
+                <span className={`h-2 w-2 rounded-full animate-pulse shrink-0 ${statusStyles.dotColor}`} />
+                <strong className={`${statusStyles.textColor} font-semibold truncate`}>
+                  {currentConfig?.name || currentModalityConfig.defaultModel}
+                </strong>
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded border hidden md:inline-block font-sans font-semibold shrink-0 ${statusStyles.badgeBg}`}
+                >
+                  {statusStyles.badgeText}
                 </span>
               </div>
-            )}
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/50 border border-slate-800 transition-colors"
-              title="Cerrar sesión (revocar token)"
+            ))}
+
+          {/* Bandeja de Notificaciones Internas (US-29) */}
+          <NotificationBell />
+
+          {/* Indicador de Sesión Individual / RBAC (US-18) */}
+          {isAuthenticated && user ? (
+            <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+              {canManageAdmin ? (
+                <Link
+                  href="/access"
+                  className="flex items-center gap-1.5 text-xs bg-slate-900/90 hover:bg-slate-800/90 border border-slate-700/80 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-slate-200 transition-colors"
+                  title={`${user.full_name} (${user.role_label}) — Administrar usuarios, RBAC y auditoría`}
+                >
+                  <ShieldCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-cyan-400 shrink-0" />
+                  <span className="hidden sm:inline font-mono font-semibold max-w-[90px] truncate">
+                    {user.username}
+                  </span>
+                  <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-cyan-950/80 text-cyan-300 border border-cyan-800/60">
+                    {user.role}
+                  </span>
+                </Link>
+              ) : (
+                <div
+                  className="flex items-center gap-1.5 text-xs bg-slate-900/90 border border-slate-800 p-1.5 sm:px-2.5 sm:py-1.5 rounded-lg text-slate-200"
+                  title={`${user.full_name} (${user.role_label})`}
+                >
+                  <ShieldCheck className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-cyan-400 shrink-0" />
+                  <span className="hidden sm:inline font-mono font-semibold max-w-[90px] truncate">
+                    {user.username}
+                  </span>
+                  <span className="hidden xl:inline text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                    {user.role}
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleLogout()}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-950/50 border border-slate-800 transition-colors shrink-0"
+                title="Cerrar sesión (revocar token)"
+                aria-label="Cerrar sesión"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/login"
+              className="flex items-center gap-1.5 text-xs bg-cyan-600 hover:bg-cyan-500 text-white font-semibold px-2.5 sm:px-3 py-1.5 rounded-lg transition-colors shrink-0"
+              title="Iniciar sesión con cuenta individual SIGNA"
             >
-              <LogOut className="w-4 h-4" />
-            </button>
-          </div>
-        ) : (
-          <Link
-            href="/login"
-            className="flex items-center gap-1.5 text-xs bg-cyan-600 hover:bg-cyan-500 text-white font-semibold px-2.5 sm:px-3 py-1.5 rounded-lg transition-colors shrink-0"
-            title="Iniciar sesión con cuenta individual SIGNA"
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Ingresar</span>
-          </Link>
-        )}
+              <LogIn className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Ingresar</span>
+            </Link>
+          )}
+        </div>
       </div>
     </header>
   )
