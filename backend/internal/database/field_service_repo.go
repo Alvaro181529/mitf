@@ -62,6 +62,17 @@ type AuditFilter struct {
 	Limit      int
 }
 
+type GuideFilter struct {
+	Query           string
+	Manufacturer    string
+	Model           string
+	Modality        string
+	Code            string
+	Symptom         string
+	Status          string
+	IncludeArchived bool
+}
+
 // FieldServiceRepository abstrae la persistencia de US-18, US-19 y US-20 (PostgreSQL y memoria).
 type FieldServiceRepository interface {
 	// Usuarios (US-18)
@@ -140,6 +151,19 @@ type FieldServiceRepository interface {
 	ListUserNotifications(userID int64, unreadOnly bool, limit int) ([]models.InternalNotification, int, error)
 	MarkNotificationRead(userID int64, notificationID int64) error
 	MarkAllNotificationsRead(userID int64) (int, error)
+
+	// Biblioteca de Procedimientos Versionados y Pasos por OT (US-30 / AC06)
+	ListGuides(filter GuideFilter) ([]models.TechnicalGuide, error)
+	GetGuideByID(id int64) (*models.TechnicalGuide, error)
+	GetGuideVersionByID(versionID int64) (*models.GuideVersion, error)
+	CreateGuideWithInitialVersion(g *models.TechnicalGuide, v *models.GuideVersion) (*models.TechnicalGuide, error)
+	CreateGuideRevision(guideID int64, v *models.GuideVersion) (*models.GuideVersion, *models.TechnicalGuide, error)
+	UpdateDraftGuideVersion(versionID int64, patch *models.GuideVersion) (*models.GuideVersion, error)
+	TransitionGuideVersionStatus(versionID int64, toStatus string, reviewerID int64, reviewNotes string) (*models.GuideVersion, error)
+	LinkGuideVersionToWorkOrder(workOrderID int64, guideVersionID int64, linkedBy int64) (*models.TicketGuideLink, error)
+	ListTicketGuides(workOrderID int64) ([]models.TicketGuideLink, error)
+	RecordTicketGuideStep(workOrderID int64, guideVersionID int64, stepNumber int, outcome string, notes string, evidenceAttID string, interventionID *int64, actorID int64) (*models.TicketGuideStepExecution, error)
+	HasLinkedGuideOrDraft(workOrderID int64) (bool, error)
 
 	// Evidencias privadas (US-20)
 	CreateAttachment(att *models.Attachment) (*models.Attachment, error)
@@ -357,6 +381,14 @@ type MemoryFieldServiceRepository struct {
 	delegation       models.DelegationSettings
 	decisions        map[int64]*models.Decision             // key: decisionID
 	notifications    map[int64]*models.InternalNotification // key: notificationID
+	nextGuideID      int64
+	nextGuideVerID   int64
+	nextGuideLinkID  int64
+	nextGuideStepID  int64
+	guides           map[int64]*models.TechnicalGuide          // key: guideID
+	guideVersions    map[int64]*models.GuideVersion            // key: versionID
+	ticketGuideLinks map[int64][]*models.TicketGuideLink       // key: workOrderID
+	ticketGuideSteps map[string]*models.TicketGuideStepExecution // key: "woID:verID:stepNum"
 	attachments      map[string]*models.Attachment
 	auditEvents      []models.AuditEvent
 }
@@ -376,6 +408,10 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 		nextDecisionID:   1,
 		nextApprovalID:   1,
 		nextNotifID:      1,
+		nextGuideID:      1,
+		nextGuideVerID:   1,
+		nextGuideLinkID:  1,
+		nextGuideStepID:  1,
 		nextAuditID:      1,
 		users:            make(map[int64]*models.User),
 		sessions:         make(map[string]*models.UserSession),
@@ -393,10 +429,14 @@ func NewMemoryFieldServiceRepository() *MemoryFieldServiceRepository {
 			EconomicLimitNotes:  "Compras, repuestos y compromisos comerciales requieren autorización expresa de Dirección.",
 			UpdatedAt:           time.Now().UTC(),
 		},
-		decisions:     make(map[int64]*models.Decision),
-		notifications: make(map[int64]*models.InternalNotification),
-		attachments:   make(map[string]*models.Attachment),
-		auditEvents:   []models.AuditEvent{},
+		decisions:        make(map[int64]*models.Decision),
+		notifications:    make(map[int64]*models.InternalNotification),
+		guides:           make(map[int64]*models.TechnicalGuide),
+		guideVersions:    make(map[int64]*models.GuideVersion),
+		ticketGuideLinks: make(map[int64][]*models.TicketGuideLink),
+		ticketGuideSteps: make(map[string]*models.TicketGuideStepExecution),
+		attachments:      make(map[string]*models.Attachment),
+		auditEvents:      []models.AuditEvent{},
 	}
 	for _, p := range models.DefaultEscalationPolicies() {
 		cp := p
@@ -445,6 +485,45 @@ func (r *MemoryFieldServiceRepository) SeedDefaultData() error {
 			cp.UpdatedAt = now
 			r.assets[cp.ID] = &cp
 			r.nextAssetID++
+		}
+	}
+
+	if len(r.guides) == 0 {
+		authorID := int64(1)
+		reviewerID := int64(1)
+		for _, u := range r.users {
+			if u.Role == models.RoleCampo {
+				authorID = u.ID
+			}
+			if u.Role == models.RoleNivel2 {
+				reviewerID = u.ID
+			}
+		}
+		for _, spec := range DefaultSeedTechnicalGuides() {
+			g := spec.Guide
+			g.ID = r.nextGuideID
+			r.nextGuideID++
+			g.CreatedBy = authorID
+			g.CreatedAt = now
+			g.UpdatedAt = now
+			r.guides[g.ID] = &g
+
+			v := spec.Version
+			v.ID = r.nextGuideVerID
+			r.nextGuideVerID++
+			v.GuideID = g.ID
+			v.ReferenceCode = g.ReferenceCode
+			v.Revision = 1
+			v.Status = "validado"
+			v.AuthorID = authorID
+			revID := reviewerID
+			v.ReviewerID = &revID
+			tVal := now
+			v.ReviewedAt = &tVal
+			v.ValidatedAt = &tVal
+			v.CreatedAt = now
+			v.UpdatedAt = now
+			r.guideVersions[v.ID] = &v
 		}
 	}
 	return nil
@@ -2138,6 +2217,580 @@ func (r *MemoryFieldServiceRepository) MarkAllNotificationsRead(userID int64) (i
 		}
 	}
 	return count, nil
+}
+
+// ============================================================================
+// US-30: Seed y Persistencia en Memoria de Biblioteca de Guías Versionadas
+// ============================================================================
+
+type SeedTechnicalGuideSpec struct {
+	Guide   models.TechnicalGuide
+	Version models.GuideVersion
+}
+
+func DefaultSeedTechnicalGuides() []SeedTechnicalGuideSpec {
+	return []SeedTechnicalGuideSpec{
+		{
+			Guide: models.TechnicalGuide{
+				ReferenceCode: "GUI-CT-PDU-01",
+				Manufacturer:  "GE Healthcare",
+				Model:         "CT99 / Revolution EVO",
+				Modality:      "CT",
+				Subsystem:     "PDU / JEDI HVDC / Rotor",
+				FaultCodes:    []string{"260100090", "260118236", "260118238", "260118276", "260100192"},
+				Symptom:       "Cascada eléctrica PDU KSS con caída HVDC JEDI y detención de rotor",
+			},
+			Version: models.GuideVersion{
+				Scope:               "Diagnóstico eléctrico y de interlocks KSS/JEDI en tomógrafos GE CT99.",
+				SafetyPrerequisites: "Desenergizar PDU y verificar ausencia de tensión DC residual antes de abrir gabinete JEDI.",
+				ToolsRequired:       "Multímetro CAT III, guantes dieléctricos, acceso a gesys_ct99.log.",
+				ManualReference:     "GE 5866660-8EN Rev. 30 · Sec. PDU / JEDI",
+				ConfirmedSolution:   "Confirmar origen KSS, restablecer cadena de interlocks y validar estabilidad HVDC en rotación.",
+				Steps: []models.GuideStepDefinition{
+					{StepNumber: 1, Title: "Verificar Safe State y entrada PDU", Instruction: "Comprobar alimentación trifásica y estado de interruptores en PDU.", ExpectedResult: "Tensiones dentro de tolerancia nominal sin disparo térmico."},
+					{StepNumber: 2, Title: "Inspeccionar cadena KSS y LEDs JEDI", Instruction: "Revisar interlocks KSS y estado del bus HVDC en gabinete JEDI.", ExpectedResult: "Cadena KSS cerrada y LEDs de falla documentados."},
+					{StepNumber: 3, Title: "Validar rotación y log post-restablecimiento", Instruction: "Ejecutar prueba de giro de rotor y comprobar ausencia de códigos 260100090–260100192.", ExpectedResult: "Rotación estable sin caída de HVDC."},
+				},
+			},
+		},
+		{
+			Guide: models.TechnicalGuide{
+				ReferenceCode: "GUI-CT-CLUTCH-02",
+				Manufacturer:  "GE Healthcare",
+				Model:         "CT99 / Revolution EVO",
+				Modality:      "CT",
+				Subsystem:     "Mesa Paciente / Embrague Canal 2",
+				FaultCodes:    []string{"260134640", "260134642"},
+				Symptom:       "Avisos recurrentes en canal 2 de embrague de mesa paciente",
+			},
+			Version: models.GuideVersion{
+				Scope:               "Inspección eléctrica y mecánica del embrague canal 2 de mesa paciente.",
+				SafetyPrerequisites: "Bloquear movimiento de camilla sin paciente antes de intervenir conectores.",
+				ToolsRequired:       "Multímetro, pinza amperimétrica, limpiador de contactos.",
+				ManualReference:     "GE 5866660-8EN Rev. 30 · Sec. Table / Clutch",
+				ConfirmedSolution:   "Corregir falso contacto en arnés canal 2 o reemplazar solenoide si resistencia está fuera de rango.",
+				Steps: []models.GuideStepDefinition{
+					{StepNumber: 1, Title: "Medir bobina y consumo en canal 2", Instruction: "Medir resistencia de bobina del embrague y tensión de excitación en canal 2.", ExpectedResult: "Resistencia y voltaje dentro de especificación de fábrica."},
+					{StepNumber: 2, Title: "Inspeccionar arnés y holgura mecánica", Instruction: "Verificar pines de conector, cableado flexible y juego mecánico del embrague.", ExpectedResult: "Conectores firmes sin falsos contactos ni roce excesivo."},
+					{StepNumber: 3, Title: "Prueba de ciclos y registro en OT", Instruction: "Realizar desplazamientos longitudinales/verticales y adjuntar evidencia en la OT.", ExpectedResult: "Desplazamiento suave sin recurrencia de 260134640/260134642."},
+				},
+			},
+		},
+		{
+			Guide: models.TechnicalGuide{
+				ReferenceCode: "GUI-CT-FILTB-03",
+				Manufacturer:  "GE Healthcare",
+				Model:         "CT99 / Revolution EVO",
+				Modality:      "CT",
+				Subsystem:     "Colimador Filtro B / Aborto Escaneo",
+				FaultCodes:    []string{"260133189", "260101023", "245043", "245213"},
+				Symptom:       "Desfase motor/encoder en Filtro B correlacionado con cancelación de estudio",
+			},
+			Version: models.GuideVersion{
+				Scope:               "Verificación física de recorrido motor vs encoder del colimador Filtro B.",
+				SafetyPrerequisites: "Respetar protocolo de seguridad radiológica; no emitir rayos X con cubiertas abiertas.",
+				ToolsRequired:       "Herramienta de diagnóstico colimador, fantoma QA, kit de limpieza óptica.",
+				ManualReference:     "GE 5866660-8EN Rev. 30 · Sec. Collimator",
+				ConfirmedSolution:   "Limpiar sensor/guías del Filtro B, recalibrar encoder y confirmar con fantoma QA.",
+				Steps: []models.GuideStepDefinition{
+					{StepNumber: 1, Title: "Prueba de recorrido motor vs encoder", Instruction: "Ejecutar diagnóstico de movimiento del colimador comparando lecturas motor y encoder.", ExpectedResult: "Desfase dentro de margen aceptable sin bloqueo."},
+					{StepNumber: 2, Title: "Inspección física de sensor y obstrucciones", Instruction: "Revisar suciedad o fricción mecánica en sensor óptico y rieles de Filtro B.", ExpectedResult: "Recorrido libre y sensor limpio."},
+					{StepNumber: 3, Title: "Verificación con fantoma QA", Instruction: "Ejecutar 3 escaneos de prueba con fantoma confirmando ausencia de aborto.", ExpectedResult: "Estudios completados sin 260133189 ni 245043."},
+				},
+			},
+		},
+		{
+			Guide: models.TechnicalGuide{
+				ReferenceCode: "GUI-CT-IMG-04",
+				Manufacturer:  "GE Healthcare",
+				Model:         "CT99 / Revolution EVO",
+				Modality:      "CT",
+				Subsystem:     "Reserva de Imágenes / DMS",
+				FaultCodes:    []string{"210000441", "200502003", "200109012"},
+				Symptom:       "Falla en asignación de espacio para reconstrucción de imágenes",
+			},
+			Version: models.GuideVersion{
+				Scope:               "Verificación de espacio en partición de reconstrucción y servicio DMS.",
+				SafetyPrerequisites: "No eliminar estudios clínicos sin respaldo PACS confirmado.",
+				ToolsRequired:       "Consola de servicio CT, estado de almacenamiento DMS.",
+				ManualReference:     "GE 5866660-8EN Rev. 30 · Sec. Image Storage",
+				ConfirmedSolution:   "Liberar espacio previa confirmación PACS y reiniciar servicio DMS si hay bloqueo.",
+				Steps: []models.GuideStepDefinition{
+					{StepNumber: 1, Title: "Verificar capacidad y estado DMS", Instruction: "Comprobar espacio libre en discos de reconstrucción y cola DMS.", ExpectedResult: "Espacio libre > 20% y servicio DMS saludable."},
+					{StepNumber: 2, Title: "Validar archivado PACS", Instruction: "Confirmar con personal clínico que los estudios antiguos estén archivados en PACS.", ExpectedResult: "Autorización documentada para depuración."},
+					{StepNumber: 3, Title: "Confirmar reconstrucción sin fallo", Instruction: "Ejecutar prueba de reconstrucción y verificar ausencia de 210000441.", ExpectedResult: "Asignación de imágenes completada al 100%."},
+				},
+			},
+		},
+		{
+			Guide: models.TechnicalGuide{
+				ReferenceCode: "GUI-MRI-PCFT-05",
+				Manufacturer:  "GE Healthcare",
+				Model:         "Signa LX/Mx 1.5T",
+				Modality:      "MRI",
+				Subsystem:     "Gabinete Térmico PCFT & Ventilador",
+				FaultCodes:    []string{"PCFT-FAN-0", "PCFT-OVERHEAT"},
+				Symptom:       "Paro de ventilador de gabinete electrónico o temperatura >= 29°C",
+			},
+			Version: models.GuideVersion{
+				Scope:               "Control térmico del gabinete PCFT y ventilación de sala técnica MRI 1.5T.",
+				SafetyPrerequisites: "Respetar zona de campo magnético (solo herramientas no ferromagnéticas cerca de sala imán).",
+				ToolsRequired:       "Termómetro IR, revisión de pcft.log, ventilador de repuesto.",
+				ManualReference:     "GE Signa 1.5T Service Manual · Sec. PCFT Thermal",
+				ConfirmedSolution:   "Restituir flujo de aire/ventilador PCFT y estabilizar temperatura < 26°C.",
+				Steps: []models.GuideStepDefinition{
+					{StepNumber: 1, Title: "Confirmar flujo y estado del ventilador", Instruction: "Inspeccionar ventiladores de gabinete PCFT y verificar RPM/flujo de aire.", ExpectedResult: "Ventiladores operando sin obstrucción ni paro."},
+					{StepNumber: 2, Title: "Revisar temperatura de sala y filtros", Instruction: "Medir temperatura ambiente de sala técnica y limpiar filtros de entrada.", ExpectedResult: "Temperatura en sala técnica dentro de rango nominal."},
+					{StepNumber: 3, Title: "Monitorear pcft.log estabilizado", Instruction: "Verificar telemetría térmica por 15 minutos confirmando tendencia estable.", ExpectedResult: "Temperatura PCFT < 28°C sin alertas."},
+				},
+			},
+		},
+	}
+}
+
+func (r *MemoryFieldServiceRepository) enrichGuideVersionLocked(v *models.GuideVersion) models.GuideVersion {
+	cp := *v
+	if g, ok := r.guides[cp.GuideID]; ok {
+		cp.ReferenceCode = g.ReferenceCode
+	}
+	if u, ok := r.users[cp.AuthorID]; ok {
+		cp.AuthorName = u.FullName
+	}
+	if cp.ReviewerID != nil {
+		if u, ok := r.users[*cp.ReviewerID]; ok {
+			cp.ReviewerName = u.FullName
+		}
+	}
+	if len(v.Steps) > 0 {
+		cp.Steps = append([]models.GuideStepDefinition(nil), v.Steps...)
+	} else {
+		cp.Steps = []models.GuideStepDefinition{}
+	}
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) enrichGuideLocked(g *models.TechnicalGuide, includeAllVersions bool) models.TechnicalGuide {
+	cp := *g
+	if u, ok := r.users[cp.CreatedBy]; ok {
+		cp.CreatedByName = u.FullName
+	}
+	if len(g.FaultCodes) > 0 {
+		cp.FaultCodes = append([]string(nil), g.FaultCodes...)
+	} else {
+		cp.FaultCodes = []string{}
+	}
+	vers := make([]models.GuideVersion, 0)
+	for _, v := range r.guideVersions {
+		if v.GuideID == g.ID {
+			vers = append(vers, r.enrichGuideVersionLocked(v))
+		}
+	}
+	sort.Slice(vers, func(i, j int) bool { return vers[i].Revision > vers[j].Revision })
+	if len(vers) > 0 {
+		// Priorizar última revisión; conservar metadatos
+		latest := vers[0]
+		cp.LatestRevision = latest.Revision
+		cp.LatestStatus = latest.Status
+		cp.CurrentVersion = &latest
+	}
+	if includeAllVersions {
+		cp.Versions = vers
+	}
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) ListGuides(filter GuideFilter) ([]models.TechnicalGuide, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	mfg := strings.ToLower(strings.TrimSpace(filter.Manufacturer))
+	mdl := strings.ToLower(strings.TrimSpace(filter.Model))
+	mod := strings.ToLower(strings.TrimSpace(filter.Modality))
+	code := strings.ToLower(strings.TrimSpace(filter.Code))
+	sym := strings.ToLower(strings.TrimSpace(filter.Symptom))
+	st := strings.ToLower(strings.TrimSpace(filter.Status))
+
+	out := make([]models.TechnicalGuide, 0)
+	for _, g := range r.guides {
+		eg := r.enrichGuideLocked(g, true)
+		if !filter.IncludeArchived && st == "" && strings.EqualFold(eg.LatestStatus, "archivado") {
+			continue
+		}
+		if st != "" && !strings.EqualFold(eg.LatestStatus, st) {
+			continue
+		}
+		if mfg != "" && !strings.Contains(strings.ToLower(eg.Manufacturer), mfg) {
+			continue
+		}
+		if mdl != "" && !strings.Contains(strings.ToLower(eg.Model), mdl) {
+			continue
+		}
+		if mod != "" && !strings.EqualFold(eg.Modality, mod) {
+			continue
+		}
+		if sym != "" && !strings.Contains(strings.ToLower(eg.Symptom+" "+eg.Subsystem), sym) {
+			continue
+		}
+		if code != "" {
+			matchedCode := strings.Contains(strings.ToLower(eg.ReferenceCode), code)
+			for _, fc := range eg.FaultCodes {
+				if strings.Contains(strings.ToLower(fc), code) {
+					matchedCode = true
+					break
+				}
+			}
+			if !matchedCode {
+				continue
+			}
+		}
+		if q != "" {
+			manualRef := ""
+			if eg.CurrentVersion != nil {
+				manualRef = eg.CurrentVersion.ManualReference
+			}
+			hay := strings.ToLower(eg.ReferenceCode + " " + eg.Manufacturer + " " + eg.Model + " " + eg.Modality + " " + eg.Subsystem + " " + eg.Symptom + " " + strings.Join(eg.FaultCodes, " ") + " " + manualRef)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, eg)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetGuideByID(id int64) (*models.TechnicalGuide, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	g, ok := r.guides[id]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	eg := r.enrichGuideLocked(g, true)
+	return &eg, nil
+}
+
+func (r *MemoryFieldServiceRepository) GetGuideVersionByID(versionID int64) (*models.GuideVersion, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	v, ok := r.guideVersions[versionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	ev := r.enrichGuideVersionLocked(v)
+	return &ev, nil
+}
+
+func (r *MemoryFieldServiceRepository) CreateGuideWithInitialVersion(g *models.TechnicalGuide, v *models.GuideVersion) (*models.TechnicalGuide, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ref := strings.ToUpper(strings.TrimSpace(g.ReferenceCode))
+	for _, existing := range r.guides {
+		if strings.EqualFold(existing.ReferenceCode, ref) {
+			return nil, ErrDuplicate
+		}
+	}
+	now := time.Now().UTC()
+	cg := *g
+	cg.ID = r.nextGuideID
+	r.nextGuideID++
+	if ref == "" {
+		ref = fmt.Sprintf("GUI-%s-%03d", strings.ToUpper(strings.TrimSpace(cg.Modality)), cg.ID)
+	}
+	cg.ReferenceCode = ref
+	cg.FaultCodes = append([]string(nil), g.FaultCodes...)
+	cg.CreatedAt = now
+	cg.UpdatedAt = now
+	r.guides[cg.ID] = &cg
+
+	cv := *v
+	cv.ID = r.nextGuideVerID
+	r.nextGuideVerID++
+	cv.GuideID = cg.ID
+	cv.ReferenceCode = cg.ReferenceCode
+	cv.Revision = 1
+	if cv.Status == "" {
+		cv.Status = "borrador"
+	}
+	cv.Steps = append([]models.GuideStepDefinition(nil), v.Steps...)
+	cv.CreatedAt = now
+	cv.UpdatedAt = now
+	r.guideVersions[cv.ID] = &cv
+
+	eg := r.enrichGuideLocked(&cg, true)
+	return &eg, nil
+}
+
+func (r *MemoryFieldServiceRepository) CreateGuideRevision(guideID int64, v *models.GuideVersion) (*models.GuideVersion, *models.TechnicalGuide, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	g, ok := r.guides[guideID]
+	if !ok {
+		return nil, nil, ErrNotFound
+	}
+	maxRev := 0
+	for _, existing := range r.guideVersions {
+		if existing.GuideID == guideID && existing.Revision > maxRev {
+			maxRev = existing.Revision
+		}
+	}
+	now := time.Now().UTC()
+	cv := *v
+	cv.ID = r.nextGuideVerID
+	r.nextGuideVerID++
+	cv.GuideID = guideID
+	cv.ReferenceCode = g.ReferenceCode
+	cv.Revision = maxRev + 1
+	cv.Status = "borrador"
+	cv.Steps = append([]models.GuideStepDefinition(nil), v.Steps...)
+	cv.CreatedAt = now
+	cv.UpdatedAt = now
+	r.guideVersions[cv.ID] = &cv
+	g.UpdatedAt = now
+
+	ev := r.enrichGuideVersionLocked(&cv)
+	eg := r.enrichGuideLocked(g, true)
+	return &ev, &eg, nil
+}
+
+func (r *MemoryFieldServiceRepository) UpdateDraftGuideVersion(versionID int64, patch *models.GuideVersion) (*models.GuideVersion, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.guideVersions[versionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	if v.Status != "borrador" {
+		return nil, fmt.Errorf("%w: una versión en estado '%s' es inmutable; cree una nueva revisión", ErrVersionConflict, v.Status)
+	}
+	if patch.Scope != "" {
+		v.Scope = patch.Scope
+	}
+	if patch.SafetyPrerequisites != "" {
+		v.SafetyPrerequisites = patch.SafetyPrerequisites
+	}
+	if patch.ToolsRequired != "" {
+		v.ToolsRequired = patch.ToolsRequired
+	}
+	if patch.ManualReference != "" {
+		v.ManualReference = patch.ManualReference
+	}
+	if patch.ConfirmedSolution != "" {
+		v.ConfirmedSolution = patch.ConfirmedSolution
+	}
+	if len(patch.Steps) > 0 {
+		v.Steps = append([]models.GuideStepDefinition(nil), patch.Steps...)
+	}
+	v.UpdatedAt = time.Now().UTC()
+	if g, exists := r.guides[v.GuideID]; exists {
+		g.UpdatedAt = v.UpdatedAt
+	}
+	ev := r.enrichGuideVersionLocked(v)
+	return &ev, nil
+}
+
+func (r *MemoryFieldServiceRepository) TransitionGuideVersionStatus(versionID int64, toStatus string, reviewerID int64, reviewNotes string) (*models.GuideVersion, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.guideVersions[versionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	to := strings.ToLower(strings.TrimSpace(toStatus))
+	if !models.CanTransitionGuideStatus(v.Status, to) {
+		return nil, fmt.Errorf("%w: transición de guía no permitida (%s -> %s)", ErrInvalidInput, v.Status, to)
+	}
+	now := time.Now().UTC()
+	v.Status = to
+	if strings.TrimSpace(reviewNotes) != "" {
+		v.ReviewNotes = strings.TrimSpace(reviewNotes)
+	}
+	if to == "validado" || to == "borrador" || to == "archivado" {
+		if reviewerID > 0 {
+			uid := reviewerID
+			v.ReviewerID = &uid
+			t := now
+			v.ReviewedAt = &t
+		}
+	}
+	if to == "validado" {
+		t := now
+		v.ValidatedAt = &t
+	}
+	if to == "archivado" {
+		t := now
+		v.ArchivedAt = &t
+	}
+	v.UpdatedAt = now
+	if g, exists := r.guides[v.GuideID]; exists {
+		g.UpdatedAt = now
+	}
+	ev := r.enrichGuideVersionLocked(v)
+	return &ev, nil
+}
+
+func (r *MemoryFieldServiceRepository) buildTicketGuideLinkLocked(link *models.TicketGuideLink) models.TicketGuideLink {
+	cp := *link
+	if u, ok := r.users[cp.LinkedBy]; ok {
+		cp.LinkedByName = u.FullName
+	}
+	v, okV := r.guideVersions[cp.GuideVersionID]
+	if okV {
+		cp.Revision = v.Revision
+		cp.GuideStatus = v.Status
+		cp.ManualReference = v.ManualReference
+	}
+	if g, okG := r.guides[cp.GuideID]; okG {
+		cp.ReferenceCode = g.ReferenceCode
+		cp.Manufacturer = g.Manufacturer
+		cp.Model = g.Model
+		cp.Subsystem = g.Subsystem
+		cp.Symptom = g.Symptom
+	}
+	steps := make([]models.TicketGuideStepExecution, 0)
+	if okV {
+		for _, def := range v.Steps {
+			key := fmt.Sprintf("%d:%d:%d", cp.WorkOrderID, cp.GuideVersionID, def.StepNumber)
+			if exec, exists := r.ticketGuideSteps[key]; exists {
+				exCp := *exec
+				exCp.StepTitle = def.Title
+				exCp.StepInstruction = def.Instruction
+				exCp.ExpectedResult = def.ExpectedResult
+				if exCp.RecordedBy != nil {
+					if u, ok := r.users[*exCp.RecordedBy]; ok {
+						exCp.RecordedByName = u.FullName
+					}
+				}
+				steps = append(steps, exCp)
+			} else {
+				steps = append(steps, models.TicketGuideStepExecution{
+					WorkOrderID:     cp.WorkOrderID,
+					GuideVersionID:  cp.GuideVersionID,
+					StepNumber:      def.StepNumber,
+					StepTitle:       def.Title,
+					StepInstruction: def.Instruction,
+					ExpectedResult:  def.ExpectedResult,
+					Outcome:         "pendiente",
+				})
+			}
+		}
+	}
+	cp.Steps = steps
+	return cp
+}
+
+func (r *MemoryFieldServiceRepository) LinkGuideVersionToWorkOrder(workOrderID int64, guideVersionID int64, linkedBy int64) (*models.TicketGuideLink, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.workOrders[workOrderID]; !ok {
+		return nil, ErrNotFound
+	}
+	v, ok := r.guideVersions[guideVersionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	for _, existing := range r.ticketGuideLinks[workOrderID] {
+		if existing.GuideVersionID == guideVersionID {
+			res := r.buildTicketGuideLinkLocked(existing)
+			return &res, nil
+		}
+	}
+	link := &models.TicketGuideLink{
+		ID:             r.nextGuideLinkID,
+		WorkOrderID:    workOrderID,
+		GuideID:        v.GuideID,
+		GuideVersionID: guideVersionID,
+		LinkedBy:       linkedBy,
+		LinkedAt:       time.Now().UTC(),
+	}
+	r.nextGuideLinkID++
+	r.ticketGuideLinks[workOrderID] = append(r.ticketGuideLinks[workOrderID], link)
+	res := r.buildTicketGuideLinkLocked(link)
+	return &res, nil
+}
+
+func (r *MemoryFieldServiceRepository) ListTicketGuides(workOrderID int64) ([]models.TicketGuideLink, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	links := r.ticketGuideLinks[workOrderID]
+	out := make([]models.TicketGuideLink, 0, len(links))
+	for _, l := range links {
+		out = append(out, r.buildTicketGuideLinkLocked(l))
+	}
+	return out, nil
+}
+
+func (r *MemoryFieldServiceRepository) RecordTicketGuideStep(workOrderID int64, guideVersionID int64, stepNumber int, outcome string, notes string, evidenceAttID string, interventionID *int64, actorID int64) (*models.TicketGuideStepExecution, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v, ok := r.guideVersions[guideVersionID]
+	if !ok {
+		return nil, ErrNotFound
+	}
+	var matchedDef *models.GuideStepDefinition
+	for i := range v.Steps {
+		if v.Steps[i].StepNumber == stepNumber {
+			matchedDef = &v.Steps[i]
+			break
+		}
+	}
+	if matchedDef == nil {
+		return nil, ErrNotFound
+	}
+	// Asegurar que la guía esté vinculada a la OT
+	linked := false
+	for _, l := range r.ticketGuideLinks[workOrderID] {
+		if l.GuideVersionID == guideVersionID {
+			linked = true
+			break
+		}
+	}
+	if !linked {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	key := fmt.Sprintf("%d:%d:%d", workOrderID, guideVersionID, stepNumber)
+	uid := actorID
+	exec, exists := r.ticketGuideSteps[key]
+	if !exists {
+		exec = &models.TicketGuideStepExecution{
+			ID:             r.nextGuideStepID,
+			WorkOrderID:    workOrderID,
+			GuideVersionID: guideVersionID,
+			StepNumber:     stepNumber,
+		}
+		r.nextGuideStepID++
+		r.ticketGuideSteps[key] = exec
+	}
+	exec.Outcome = outcome
+	exec.Notes = strings.TrimSpace(notes)
+	exec.EvidenceAttachmentID = strings.TrimSpace(evidenceAttID)
+	exec.InterventionID = interventionID
+	exec.RecordedBy = &uid
+	exec.RecordedAt = &now
+
+	cp := *exec
+	cp.StepTitle = matchedDef.Title
+	cp.StepInstruction = matchedDef.Instruction
+	cp.ExpectedResult = matchedDef.ExpectedResult
+	if u, ok := r.users[actorID]; ok {
+		cp.RecordedByName = u.FullName
+	}
+	return &cp, nil
+}
+
+func (r *MemoryFieldServiceRepository) HasLinkedGuideOrDraft(workOrderID int64) (bool, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.ticketGuideLinks[workOrderID]) > 0 {
+		return true, nil
+	}
+	for _, v := range r.guideVersions {
+		if v.SourceWorkOrderID != nil && *v.SourceWorkOrderID == workOrderID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (r *MemoryFieldServiceRepository) RecordAuditEvent(ev *models.AuditEvent) error {

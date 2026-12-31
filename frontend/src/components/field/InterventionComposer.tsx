@@ -11,6 +11,7 @@ import {
   generateOperationUUID,
 } from "@/lib/fieldServiceApi"
 import { formatFileSize } from "@/lib/datetime"
+import { enqueueOfflineIntervention, isNetworkFailureError } from "@/lib/offlineQueue"
 import {
   Camera,
   Image as ImageIcon,
@@ -186,6 +187,55 @@ export function InterventionComposer({
     setNextDueLocal(computeFutureLocalDateTime(hours))
   }
 
+  const saveAdvanceOffline = async (reason?: string) => {
+    if (!ticketId || !description.trim()) {
+      setError("Completa la descripción del avance antes de guardar el borrador offline.")
+      return
+    }
+    if (!evidenceSatisfied) {
+      setError(
+        `Los avances de tipo "${selectedTypeMeta.label}" requieren adjuntar al menos una foto/log o escribir una justificación explícita (mín. 5 caracteres).`
+      )
+      return
+    }
+    let nextDueISO: string | undefined
+    if (nextDueLocal.trim()) {
+      const parsed = new Date(nextDueLocal)
+      if (!Number.isNaN(parsed.getTime())) nextDueISO = parsed.toISOString()
+    }
+    await enqueueOfflineIntervention(
+      {
+        operation_uuid: operationUUID,
+        ticket_id: ticketId,
+        ticket_code: ticketCode,
+        asset_id: assetId,
+        type: ivType,
+        description: description.trim(),
+        result: result.trim() || undefined,
+        next_action: nextAction.trim() || undefined,
+        next_due_at: nextDueISO,
+        evidence_justification: justification.trim() || undefined,
+      },
+      items.map((it) => it.file),
+      reason
+    )
+    items.forEach((it) => {
+      if (it.previewUrl) URL.revokeObjectURL(it.previewUrl)
+    })
+    const savedUUID = operationUUID
+    setItems([])
+    setDescription("")
+    setResult("")
+    setNextAction("")
+    setNextDueLocal("")
+    setJustification("")
+    setOperationUUID(generateOperationUUID())
+    setError(null)
+    setSuccessMsg(
+      `Avance guardado localmente en IndexedDB (UUID ${savedUUID.slice(0, 10)}…). Se sincronizará automáticamente al volver la red sin duplicados.`
+    )
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!ticketId) {
@@ -207,6 +257,15 @@ export function InterventionComposer({
     setError(null)
     setSuccessMsg(null)
 
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      try {
+        await saveAdvanceOffline("Sin conexión al publicar avance — guardado local en IndexedDB")
+      } finally {
+        setSubmitting(false)
+      }
+      return
+    }
+
     try {
       // 1. Subir todos los adjuntos pendientes o fallidos (conservando los ya confirmados)
       const uploadedIds: string[] = []
@@ -226,9 +285,13 @@ export function InterventionComposer({
       }
 
       if (anyUploadFailed) {
-        setError(
-          "Uno o más archivos fallaron al subir. Usa el botón 'Reintentar' en el archivo con error o elimínalo antes de publicar el avance."
-        )
+        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+          await saveAdvanceOffline("Red caída durante carga de evidencias — guardado local en IndexedDB")
+        } else {
+          setError(
+            "Uno o más archivos fallaron al subir. Usa 'Reintentar' o guarda el avance como borrador local en IndexedDB."
+          )
+        }
         setSubmitting(false)
         return
       }
@@ -273,11 +336,15 @@ export function InterventionComposer({
 
       await onPublished({ intervention: res.data, workOrder: res.work_order })
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : "No se pudo publicar el avance. Puedes reintentar sin duplicar registros."
-      )
+      if (isNetworkFailureError(err)) {
+        await saveAdvanceOffline("Caída de red al publicar avance — guardado en cola offline IndexedDB")
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "No se pudo publicar el avance. Puedes reintentar sin duplicar registros."
+        )
+      }
     } finally {
       setSubmitting(false)
     }
@@ -615,15 +682,25 @@ export function InterventionComposer({
         )}
       </div>
 
-      {/* Botón de envío */}
-      <button
-        type="submit"
-        disabled={submitting || !ticketId}
-        className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm font-bold shadow-lg shadow-cyan-600/20 disabled:opacity-50 min-h-[48px]"
-      >
-        <Send className="w-4 h-4" />
-        {submitting ? "Subiendo evidencias y publicando..." : "Publicar Avance en Bitácora"}
-      </button>
+      {/* Botones de envío: Borrador Offline IndexedDB o Publicar en Servidor */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <button
+          type="button"
+          disabled={submitting || !ticketId}
+          onClick={() => void saveAdvanceOffline("Guardado manualmente como borrador offline en IndexedDB")}
+          className="sm:col-span-1 flex items-center justify-center gap-1.5 py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-200 text-xs font-bold disabled:opacity-50 min-h-[48px]"
+        >
+          Guardar Borrador Local
+        </button>
+        <button
+          type="submit"
+          disabled={submitting || !ticketId}
+          className="sm:col-span-2 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm font-bold shadow-lg shadow-cyan-600/20 disabled:opacity-50 min-h-[48px]"
+        >
+          <Send className="w-4 h-4" />
+          {submitting ? "Subiendo evidencias y publicando..." : "Publicar Avance en Bitácora"}
+        </button>
+      </div>
     </form>
   )
 }

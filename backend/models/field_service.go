@@ -951,6 +951,136 @@ type ManagementDashboard struct {
 	AttentionTickets []ManagementAttentionTicket `json:"attention_tickets"`
 }
 
+// ============================================================================
+// US-30: Biblioteca de Procedimientos Versionados y Vinculación a OT (AC06)
+// ============================================================================
+
+// NormalizeGuideStatus valida los 4 estados del ciclo de vida de una guía técnica.
+func NormalizeGuideStatus(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "borrador", "en_revision", "validado", "archivado":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+// CanTransitionGuideStatus valida transiciones permitidas:
+// borrador -> en_revision | archivado
+// en_revision -> validado | borrador | archivado
+// validado -> archivado (no editar directamente: crear nueva revisión)
+func CanTransitionGuideStatus(fromStatus, toStatus string) bool {
+	from := strings.ToLower(strings.TrimSpace(fromStatus))
+	to := strings.ToLower(strings.TrimSpace(toStatus))
+	switch from {
+	case "borrador":
+		return to == "en_revision" || to == "archivado"
+	case "en_revision":
+		return to == "validado" || to == "borrador" || to == "archivado"
+	case "validado":
+		return to == "archivado"
+	default:
+		return false
+	}
+}
+
+// NormalizeGuideStepOutcome valida los resultados por paso aplicado a una OT.
+func NormalizeGuideStepOutcome(raw string) (string, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "pendiente", "confirmado", "no_conforme", "inconcluso", "no_aplicable":
+		return strings.ToLower(strings.TrimSpace(raw)), true
+	default:
+		return "", false
+	}
+}
+
+type GuideStepDefinition struct {
+	StepNumber     int    `json:"step_number"`
+	Title          string `json:"title"`
+	Instruction    string `json:"instruction"`
+	ExpectedResult string `json:"expected_result,omitempty"`
+}
+
+type GuideVersion struct {
+	ID                  int64                 `json:"id"`
+	GuideID             int64                 `json:"guide_id"`
+	ReferenceCode       string                `json:"reference_code,omitempty"`
+	Revision            int                   `json:"revision"`
+	Status              string                `json:"status"` // borrador, en_revision, validado, archivado
+	Scope               string                `json:"scope,omitempty"`
+	SafetyPrerequisites string                `json:"safety_prerequisites,omitempty"`
+	ToolsRequired       string                `json:"tools_required,omitempty"`
+	Steps               []GuideStepDefinition `json:"steps"`
+	ManualReference     string                `json:"manual_reference,omitempty"`
+	ConfirmedSolution   string                `json:"confirmed_solution,omitempty"`
+	SourceWorkOrderID   *int64                `json:"source_work_order_id,omitempty"`
+	AuthorID            int64                 `json:"author_id"`
+	AuthorName          string                `json:"author_name,omitempty"`
+	ReviewerID          *int64                `json:"reviewer_id,omitempty"`
+	ReviewerName        string                `json:"reviewer_name,omitempty"`
+	ReviewNotes         string                `json:"review_notes,omitempty"`
+	ReviewedAt          *time.Time            `json:"reviewed_at,omitempty"`
+	ValidatedAt         *time.Time            `json:"validated_at,omitempty"`
+	ArchivedAt          *time.Time            `json:"archived_at,omitempty"`
+	CreatedAt           time.Time             `json:"created_at"`
+	UpdatedAt           time.Time             `json:"updated_at"`
+}
+
+type TechnicalGuide struct {
+	ID             int64          `json:"id"`
+	ReferenceCode  string         `json:"reference_code"`
+	Manufacturer   string         `json:"manufacturer"`
+	Model          string         `json:"model"`
+	Modality       string         `json:"modality"`
+	Subsystem      string         `json:"subsystem"`
+	FaultCodes     []string       `json:"fault_codes"`
+	Symptom        string         `json:"symptom"`
+	LatestRevision int            `json:"latest_revision"`
+	LatestStatus   string         `json:"latest_status"`
+	CurrentVersion *GuideVersion  `json:"current_version,omitempty"`
+	Versions       []GuideVersion `json:"versions,omitempty"`
+	CreatedBy      int64          `json:"created_by"`
+	CreatedByName  string         `json:"created_by_name,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+}
+
+type TicketGuideStepExecution struct {
+	ID                   int64      `json:"id"`
+	WorkOrderID          int64      `json:"work_order_id"`
+	GuideVersionID       int64      `json:"guide_version_id"`
+	StepNumber           int        `json:"step_number"`
+	StepTitle            string     `json:"step_title"`
+	StepInstruction      string     `json:"step_instruction"`
+	ExpectedResult       string     `json:"expected_result,omitempty"`
+	Outcome              string     `json:"outcome"` // pendiente, confirmado, no_conforme, inconcluso, no_aplicable
+	Notes                string     `json:"notes,omitempty"`
+	EvidenceAttachmentID string     `json:"evidence_attachment_id,omitempty"`
+	InterventionID       *int64     `json:"intervention_id,omitempty"`
+	RecordedBy           *int64     `json:"recorded_by,omitempty"`
+	RecordedByName       string     `json:"recorded_by_name,omitempty"`
+	RecordedAt           *time.Time `json:"recorded_at,omitempty"`
+}
+
+type TicketGuideLink struct {
+	ID             int64                      `json:"id"`
+	WorkOrderID    int64                      `json:"work_order_id"`
+	GuideID        int64                      `json:"guide_id"`
+	GuideVersionID int64                      `json:"guide_version_id"`
+	ReferenceCode  string                     `json:"reference_code"`
+	Revision       int                        `json:"revision"`
+	GuideStatus    string                     `json:"guide_status"`
+	Manufacturer   string                     `json:"manufacturer"`
+	Model          string                     `json:"model"`
+	Subsystem      string                     `json:"subsystem"`
+	Symptom        string                     `json:"symptom"`
+	ManualReference string                    `json:"manual_reference,omitempty"`
+	LinkedBy       int64                      `json:"linked_by"`
+	LinkedByName   string                     `json:"linked_by_name,omitempty"`
+	LinkedAt       time.Time                  `json:"linked_at"`
+	Steps          []TicketGuideStepExecution `json:"steps"`
+}
+
 func NormalizeInterventionType(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "prueba", "observacion", "accion", "consulta", "conclusion", "verificacion":

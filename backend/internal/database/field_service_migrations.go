@@ -326,6 +326,75 @@ const FieldServiceMigrationSQL = `
 	CREATE INDEX IF NOT EXISTS idx_internal_notifications_user ON internal_notifications(user_id, is_read, created_at DESC);
 
 	-- =====================================================================
+	-- US-30: Biblioteca de Procedimientos Versionados y Pasos por OT (AC06)
+	-- =====================================================================
+	CREATE TABLE IF NOT EXISTS technical_guides (
+		id BIGSERIAL PRIMARY KEY,
+		reference_code VARCHAR(80) NOT NULL UNIQUE,
+		manufacturer VARCHAR(120) NOT NULL,
+		model VARCHAR(150) NOT NULL,
+		modality VARCHAR(40) NOT NULL DEFAULT 'CT',
+		subsystem VARCHAR(180) NOT NULL,
+		fault_codes_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+		symptom TEXT NOT NULL,
+		created_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+	);
+	CREATE INDEX IF NOT EXISTS idx_technical_guides_mfg_model ON technical_guides(manufacturer, model);
+
+	CREATE TABLE IF NOT EXISTS guide_versions (
+		id BIGSERIAL PRIMARY KEY,
+		guide_id BIGINT NOT NULL REFERENCES technical_guides(id) ON DELETE CASCADE,
+		revision INT NOT NULL DEFAULT 1,
+		status VARCHAR(30) NOT NULL DEFAULT 'borrador' CHECK (status IN ('borrador', 'en_revision', 'validado', 'archivado')),
+		scope TEXT DEFAULT '',
+		safety_prerequisites TEXT DEFAULT '',
+		tools_required TEXT DEFAULT '',
+		steps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+		manual_reference TEXT DEFAULT '',
+		confirmed_solution TEXT DEFAULT '',
+		source_work_order_id BIGINT REFERENCES work_orders(id) ON DELETE SET NULL,
+		author_id BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		reviewer_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		review_notes TEXT DEFAULT '',
+		reviewed_at TIMESTAMP WITH TIME ZONE,
+		validated_at TIMESTAMP WITH TIME ZONE,
+		archived_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		UNIQUE (guide_id, revision)
+	);
+	CREATE INDEX IF NOT EXISTS idx_guide_versions_guide ON guide_versions(guide_id, revision DESC);
+	CREATE INDEX IF NOT EXISTS idx_guide_versions_status ON guide_versions(status);
+
+	CREATE TABLE IF NOT EXISTS ticket_guide_links (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		guide_id BIGINT NOT NULL REFERENCES technical_guides(id) ON DELETE RESTRICT,
+		guide_version_id BIGINT NOT NULL REFERENCES guide_versions(id) ON DELETE RESTRICT,
+		linked_by BIGINT NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+		linked_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+		UNIQUE (work_order_id, guide_version_id)
+	);
+	CREATE INDEX IF NOT EXISTS idx_ticket_guide_links_wo ON ticket_guide_links(work_order_id);
+
+	CREATE TABLE IF NOT EXISTS ticket_guide_steps (
+		id BIGSERIAL PRIMARY KEY,
+		work_order_id BIGINT NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+		guide_version_id BIGINT NOT NULL REFERENCES guide_versions(id) ON DELETE RESTRICT,
+		step_number INT NOT NULL,
+		outcome VARCHAR(30) NOT NULL DEFAULT 'pendiente' CHECK (outcome IN ('pendiente', 'confirmado', 'no_conforme', 'inconcluso', 'no_aplicable')),
+		notes TEXT DEFAULT '',
+		evidence_attachment_id VARCHAR(64) DEFAULT '',
+		intervention_id BIGINT REFERENCES interventions(id) ON DELETE SET NULL,
+		recorded_by BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		recorded_at TIMESTAMP WITH TIME ZONE,
+		UNIQUE (work_order_id, guide_version_id, step_number)
+	);
+	CREATE INDEX IF NOT EXISTS idx_ticket_guide_steps_wo ON ticket_guide_steps(work_order_id, guide_version_id);
+
+	-- =====================================================================
 	-- US-20: Almacenamiento Privado de Evidencias (attachments)
 	-- =====================================================================
 	CREATE TABLE IF NOT EXISTS attachments (

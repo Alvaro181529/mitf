@@ -207,6 +207,14 @@ func main() {
 	mux.HandleFunc("/api/v1/notifications", ticketsHandler.NotificationsRouter)
 	mux.HandleFunc("/api/v1/notifications/", ticketsHandler.NotificationsRouter)
 	mux.HandleFunc("/api/v1/management/dashboard", authHandler.RequirePermission(models.PermDecisionsDelegate, ticketsHandler.ManagementDashboardHandler))
+	mux.HandleFunc("/api/v1/guides", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/api/v1/guides/", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/api/guides", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/api/guides/", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/api/v1/guias", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/api/v1/guias/", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/guides", ticketsHandler.GuidesRouter)
+	mux.HandleFunc("/guides/", ticketsHandler.GuidesRouter)
 
 	// Aplicar middleware CORS
 	serverHandler := handlers.CORSMiddleware(mux)

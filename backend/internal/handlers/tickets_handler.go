@@ -241,6 +241,40 @@ func (h *TicketsHandler) TicketsRouter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// US-30: Vinculación inmutable de guías técnicas y resultados por paso en la OT
+	if len(parts) == 2 && (parts[1] == "guides" || parts[1] == "guias") {
+		switch r.Method {
+		case http.MethodGet:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.listTicketGuidesHandler(w, r, id)
+			})(w, r)
+		case http.MethodPost:
+			h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+				h.linkGuideToTicketHandler(w, r, id)
+			})(w, r)
+		default:
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Método no permitido"})
+		}
+		return
+	}
+
+	if len(parts) == 5 && (parts[1] == "guides" || parts[1] == "guias") && (parts[3] == "steps" || parts[3] == "pasos") {
+		if r.Method != http.MethodPost {
+			sendJSON(w, http.StatusMethodNotAllowed, map[string]interface{}{"error": "Solo se permite POST para registrar resultado de paso"})
+			return
+		}
+		verID, err1 := strconv.ParseInt(parts[2], 10, 64)
+		stepNum, err2 := strconv.Atoi(parts[4])
+		if err1 != nil || verID <= 0 || err2 != nil || stepNum <= 0 {
+			sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "ID de versión o número de paso inválido"})
+			return
+		}
+		h.auth.RequireAuth(func(w http.ResponseWriter, r *http.Request) {
+			h.recordTicketGuideStepHandler(w, r, id, verID, stepNum)
+		})(w, r)
+		return
+	}
+
 	sendJSON(w, http.StatusNotFound, map[string]interface{}{"error": "Ruta de tickets no encontrada"})
 }
 
@@ -666,9 +700,11 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 	}
 	slaStatus, _ := computeTicketSLAWithAnchor(wo, interventions, allEscs, h.loadPoliciesMap(), time.Now().UTC())
 
-	// US-27 & US-28: Consultas de Mesa Técnica y Decisiones Versionadas (ocultas para cuentas externas)
+	// US-27, US-28 & US-30: Consultas, Decisiones y Guías vinculadas (ocultas para cuentas externas)
 	consultations := []models.Consultation{}
 	decisions := []models.Decision{}
+	linkedGuides := []models.TicketGuideLink{}
+	hasGuideOrDraft := false
 	var delegation *models.DelegationSettings
 	if ac.User.Role != models.RoleExterno {
 		if list, err := h.repo.ListConsultations(&woID, nil, ""); err == nil && list != nil {
@@ -680,6 +716,10 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		if d, err := h.repo.GetDelegationSettings(); err == nil {
 			delegation = &d
 		}
+		if list, err := h.repo.ListTicketGuides(id); err == nil && list != nil {
+			linkedGuides = list
+		}
+		hasGuideOrDraft, _ = h.repo.HasLinkedGuideOrDraft(id)
 	}
 
 	sendJSON(w, http.StatusOK, map[string]interface{}{
@@ -688,6 +728,8 @@ func (h *TicketsHandler) getTicket(w http.ResponseWriter, r *http.Request, id in
 		"attachments":         atts,
 		"allowed_transitions": models.AllowedTransitionsFrom(wo.Status),
 		"has_verification":    hasVerification,
+		"has_guide_or_draft":  hasGuideOrDraft,
+		"linked_guides":       linkedGuides,
 		"assignments":         assignments,
 		"pending_handoff":     pendingHandoff,
 		"escalations":         visibleEscs,
@@ -736,6 +778,13 @@ func (h *TicketsHandler) validateTransitionGuards(wo *models.WorkOrder, toStatus
 		if !hasVer {
 			return http.StatusUnprocessableEntity, map[string]interface{}{
 				"error": "Cierre rechazado (AC06): debe registrar primero una intervención de tipo 'verificacion' con resultado y evidencia/justificación",
+			}
+		}
+		hasGuide, _ := h.repo.HasLinkedGuideOrDraft(wo.ID)
+		if !hasGuide {
+			return http.StatusUnprocessableEntity, map[string]interface{}{
+				"error":               "Cierre rechazado (AC06 / US-30): además de la verificación, debe vincular una guía técnica o crear un borrador pendiente asignado (create_pending_draft=true)",
+				"requires_guide_link": true,
 			}
 		}
 	}
@@ -893,10 +942,13 @@ func (h *TicketsHandler) transitionTicket(w http.ResponseWriter, r *http.Request
 	}
 
 	var req struct {
-		ToStatus string `json:"to_status"`
-		Status   string `json:"status"`
-		Version  int    `json:"version"`
-		Reason   string `json:"reason"`
+		ToStatus               string `json:"to_status"`
+		Status                 string `json:"status"`
+		Version                int    `json:"version"`
+		Reason                 string `json:"reason"`
+		GuideVersionID         *int64 `json:"guide_version_id"`
+		CreatePendingDraft     bool   `json:"create_pending_draft"`
+		PendingDraftAssigneeID *int64 `json:"pending_draft_assignee_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "JSON de transición inválido"})
@@ -924,6 +976,37 @@ func (h *TicketsHandler) transitionTicket(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// US-30 / AC06: Si el cierre provee guide_version_id o solicita crear borrador pendiente,
+	// primero verificar que la transición básica y la intervención de verificación existan antes de vincular/crear.
+	var createdDraft *models.TechnicalGuide
+	if toStatus == "cerrada" && models.CanTransitionWorkOrder(existing.Status, "cerrada") {
+		hasVer, _ := h.repo.HasVerificationIntervention(existing.ID)
+		if hasVer {
+			if req.GuideVersionID != nil && *req.GuideVersionID > 0 {
+				ver, err := h.repo.GetGuideVersionByID(*req.GuideVersionID)
+				if err != nil {
+					sendJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "guide_version_id indicado no existe"})
+					return
+				}
+				if ver.Status == "archivado" {
+					sendJSON(w, http.StatusUnprocessableEntity, map[string]interface{}{"error": "No se puede cerrar vinculando una guía archivada"})
+					return
+				}
+				_, _ = h.repo.LinkGuideVersionToWorkOrder(existing.ID, *req.GuideVersionID, ac.User.ID)
+			} else if req.CreatePendingDraft {
+				hasGuide, _ := h.repo.HasLinkedGuideOrDraft(existing.ID)
+				if !hasGuide {
+					draft, err := h.createPendingDraftGuideForTicketClose(r, ac, existing, req.PendingDraftAssigneeID)
+					if err != nil {
+						sendJSON(w, http.StatusInternalServerError, map[string]interface{}{"error": "Error creando borrador pendiente: " + err.Error()})
+						return
+					}
+					createdDraft = draft
+				}
+			}
+		}
+	}
+
 	if errCode, errBody := h.validateTransitionGuards(existing, toStatus, req.Reason, existing.PrimaryAssigneeID); errCode != 0 {
 		sendJSON(w, errCode, errBody)
 		return
@@ -948,6 +1031,9 @@ func (h *TicketsHandler) transitionTicket(w http.ResponseWriter, r *http.Request
 		"to_status":   updated.Status,
 		"reason":      strings.TrimSpace(req.Reason),
 		"version":     updated.Version,
+	}
+	if createdDraft != nil {
+		auditData["created_pending_draft"] = createdDraft.ReferenceCode
 	}
 	if existing.ClosedAt != nil && updated.Status == "reabierta" {
 		auditData["previous_closed_at"] = existing.ClosedAt.UTC().Format(time.RFC3339)

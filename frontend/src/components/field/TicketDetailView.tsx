@@ -11,6 +11,7 @@ import {
   ConsultationRecord,
   DecisionRecord,
   DelegationSettingsRecord,
+  TicketGuideLinkRecord,
   InterventionRecord,
   AttachmentRecord,
   AuthUser,
@@ -24,6 +25,8 @@ import { TicketWorkflowAndHandoffPanel } from "@/components/field/TicketWorkflow
 import { TicketEscalationPanel } from "@/components/field/TicketEscalationPanel"
 import { TicketTechnicalTablePanel } from "@/components/field/TicketTechnicalTablePanel"
 import { TicketDecisionsPanel } from "@/components/field/TicketDecisionsPanel"
+import { TicketGuidesPanel } from "@/components/field/TicketGuidesPanel"
+import { OfflineSyncBar } from "@/components/field/OfflineSyncBar"
 import {
   ArrowLeft,
   AlertTriangle,
@@ -57,6 +60,8 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
   const [attachments, setAttachments] = useState<AttachmentRecord[]>([])
   const [allowedTransitions, setAllowedTransitions] = useState<string[]>([])
   const [hasVerification, setHasVerification] = useState(false)
+  const [hasGuideOrDraft, setHasGuideOrDraft] = useState(false)
+  const [linkedGuides, setLinkedGuides] = useState<TicketGuideLinkRecord[]>([])
   const [assignments, setAssignments] = useState<WorkOrderAssignmentRecord[]>([])
   const [pendingHandoff, setPendingHandoff] = useState<WorkOrderAssignmentRecord | null>(null)
   const [escalations, setEscalations] = useState<WorkOrderEscalationRecord[]>([])
@@ -96,6 +101,8 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
       setAttachments(res.attachments || [])
       setAllowedTransitions(res.allowed_transitions || [])
       setHasVerification(Boolean(res.has_verification))
+      setHasGuideOrDraft(Boolean(res.has_guide_or_draft))
+      setLinkedGuides(res.linked_guides || [])
       setAssignments(res.assignments || [])
       setPendingHandoff(res.pending_handoff || null)
       setEscalations(res.escalations || [])
@@ -284,6 +291,9 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
         </div>
       )}
 
+      {/* US-31: Cola de sincronización IndexedDB */}
+      <OfflineSyncBar onSynced={loadDetail} />
+
       {/* US-24 + US-25: Máquina de 10 Estados y Relevo Formal con Aceptación Explícita */}
       {token && user && (
         <TicketWorkflowAndHandoffPanel
@@ -292,11 +302,26 @@ export function TicketDetailView({ ticketId }: { ticketId: number }) {
           ticket={ticket}
           allowedTransitions={allowedTransitions}
           hasVerification={hasVerification}
+          hasGuideOrDraft={hasGuideOrDraft}
           assignments={assignments}
           pendingHandoff={pendingHandoff}
           internalUsers={internalUsers}
           canTransition={canTransition}
           canAssignOrHandoff={canAssignOrHandoff}
+          onRefresh={loadDetail}
+        />
+      )}
+
+      {/* US-30: Biblioteca de Procedimientos Versionados vinculados a la OT y Regla AC06 */}
+      {token && user && (
+        <TicketGuidesPanel
+          token={token}
+          currentUser={user}
+          ticket={ticket}
+          linkedGuides={linkedGuides}
+          hasVerification={hasVerification}
+          hasGuideOrDraft={hasGuideOrDraft}
+          canIntervene={canIntervene}
           onRefresh={loadDetail}
         />
       )}

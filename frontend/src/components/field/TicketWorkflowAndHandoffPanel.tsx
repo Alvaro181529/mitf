@@ -46,6 +46,7 @@ interface Props {
   ticket: WorkOrderRecord
   allowedTransitions: string[]
   hasVerification: boolean
+  hasGuideOrDraft?: boolean
   assignments: WorkOrderAssignmentRecord[]
   pendingHandoff: WorkOrderAssignmentRecord | null
   internalUsers: AuthUser[]
@@ -60,6 +61,7 @@ export function TicketWorkflowAndHandoffPanel({
   ticket,
   allowedTransitions,
   hasVerification,
+  hasGuideOrDraft = false,
   assignments,
   pendingHandoff,
   internalUsers,
@@ -69,6 +71,7 @@ export function TicketWorkflowAndHandoffPanel({
 }: Props) {
   const [selectedNextStatus, setSelectedNextStatus] = useState<string>("")
   const [transitionReason, setTransitionReason] = useState<string>("")
+  const [createPendingDraftOnClose, setCreatePendingDraftOnClose] = useState<boolean>(false)
   const [busyTransition, setBusyTransition] = useState(false)
 
   // Relevo / Asignación
@@ -107,10 +110,13 @@ export function TicketWorkflowAndHandoffPanel({
         to_status: selectedNextStatus,
         version: ticket.version,
         reason: transitionReason.trim() || undefined,
+        create_pending_draft:
+          selectedNextStatus === "cerrada" && !hasGuideOrDraft ? createPendingDraftOnClose : undefined,
       })
       setSuccessMsg(res.message)
       setSelectedNextStatus("")
       setTransitionReason("")
+      setCreatePendingDraftOnClose(false)
       await onRefresh()
     } catch (err: unknown) {
       const eObj = err as Error & { status?: number }
@@ -298,6 +304,20 @@ export function TicketWorkflowAndHandoffPanel({
                       <strong>Regla AC06:</strong> el servidor bloqueará el cierre si no registras antes una intervención de tipo <strong>Verificación</strong> en la bitácora inferior.
                     </span>
                   </div>
+                )}
+                {selectedNextStatus === "cerrada" && !hasGuideOrDraft && (
+                  <label className="flex items-start gap-2 text-xs text-cyan-200 bg-cyan-950/30 border border-cyan-800/50 rounded-lg p-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={createPendingDraftOnClose}
+                      onChange={(e) => setCreatePendingDraftOnClose(e.target.checked)}
+                      className="mt-0.5 accent-cyan-500"
+                    />
+                    <span>
+                      <strong>Regla AC06 / US-30:</strong> Esta OT aún no tiene guía vinculada. Marcar para{" "}
+                      <strong>crear y asignar automáticamente un borrador de guía pendiente</strong> al cerrar.
+                    </span>
+                  </label>
                 )}
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input

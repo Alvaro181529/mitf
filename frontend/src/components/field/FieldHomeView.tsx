@@ -11,6 +11,7 @@ import {
   evaluateEscalationTimers,
 } from "@/lib/fieldServiceApi"
 import { formatLocalDateTime } from "@/lib/datetime"
+import { OfflineSyncBar } from "@/components/field/OfflineSyncBar"
 import {
   PlusCircle,
   AlertTriangle,
@@ -181,6 +182,9 @@ export function FieldHomeView() {
 
   return (
     <div className="space-y-5">
+      {/* US-31 / AC05: Estado de conexión y cola offline IndexedDB */}
+      <OfflineSyncBar onSynced={loadData} />
+
       {/* Cabecera táctil de Campo con botón grande de Nueva Falla */}
       <div className="rounded-2xl border border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-cyan-950/30 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">

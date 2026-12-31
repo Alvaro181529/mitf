@@ -116,7 +116,7 @@ func TestUS24_TenStateMachineConcurrencyAndNoOrdinaryDelete(t *testing.T) {
 		t.Fatalf("AC06 cierre sin verificación esperaba 422, obtenido %d: %s", rec.Code, rec.Body.String())
 	}
 
-	// 7. Registrar intervención de verificación (pasa a v9) y ahora cerrar exitosamente -> cerrada (v10)
+	// 7. Registrar intervención de verificación (pasa a v9) y ahora cerrar exitosamente con borrador pendiente AC06 -> cerrada (v10)
 	reqVer := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tid+"/interventions", strings.NewReader(`{
 		"operation_uuid": "us24-verif-001",
 		"type": "verificacion",
@@ -132,7 +132,17 @@ func TestUS24_TenStateMachineConcurrencyAndNoOrdinaryDelete(t *testing.T) {
 		t.Fatalf("intervención verificacion esperaba 201, obtenido %d: %s", recVer.Code, recVer.Body.String())
 	}
 
-	recClose := transition(manuelTok, "cerrada", 9, "Verificación documentada y aprobada")
+	closeBody, _ := json.Marshal(map[string]interface{}{
+		"to_status":            "cerrada",
+		"version":              9,
+		"reason":               "Verificación documentada y borrador pendiente asignado (AC06)",
+		"create_pending_draft": true,
+	})
+	reqClose := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tid+"/transitions", bytes.NewReader(closeBody))
+	reqClose.Header.Set("Authorization", "Bearer "+manuelTok)
+	reqClose.Header.Set("Content-Type", "application/json")
+	recClose := httptest.NewRecorder()
+	mux.ServeHTTP(recClose, reqClose)
 	if recClose.Code != http.StatusOK {
 		t.Fatalf("cierre verificado esperaba 200, obtenido %d: %s", recClose.Code, recClose.Body.String())
 	}

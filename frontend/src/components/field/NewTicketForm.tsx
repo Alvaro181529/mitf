@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/context/AuthContext"
 import { MobileFriendlySelect, MobileSelectOption } from "@/components/field/MobileFriendlySelect"
+import { OfflineSyncBar } from "@/components/field/OfflineSyncBar"
+import { enqueueOfflineTicket, isNetworkFailureError } from "@/lib/offlineQueue"
 import {
   AssetRecord,
   AuthUser,
@@ -103,6 +105,7 @@ export function NewTicketForm() {
 
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [offlineSavedMsg, setOfflineSavedMsg] = useState<string | null>(null)
   const infoBanner =
     origin === "telemetry_ct"
       ? "Prellenado desde alerta/incidente del Tomógrafo CT — se conservará la trazabilidad forense."
@@ -271,6 +274,66 @@ export function NewTicketForm() {
     })
   }
 
+  const buildCurrentTicketPayload = () => {
+    const effectiveModality =
+      modality === "OTRO" && customModality.trim()
+        ? customModality.trim().toUpperCase()
+        : modality
+    return {
+      operation_uuid: operationUUID,
+      asset_id: equipmentEntryMode === "catalog" && assetId ? Number(assetId) : undefined,
+      site: site.trim(),
+      client_name: clientName.trim() || "SIGNA",
+      modality: effectiveModality,
+      manufacturer: manufacturer.trim(),
+      model: modelName.trim(),
+      serial_number: serialNumber.trim(),
+      origin,
+      source_incident_id: sourceIncidentId.trim() || undefined,
+      source_file: sourceFile.trim() || undefined,
+      source_sha256: sourceSHA256.trim() || undefined,
+      source_log_ref: sourceLogRef.trim() || undefined,
+      title: title.trim(),
+      description: description.trim(),
+      fault_code: faultCode.trim() || undefined,
+      priority,
+      operational_status: operationalStatus,
+      primary_assignee_id: primaryAssigneeId ? Number(primaryAssigneeId) : null,
+      backup_assignee_id: backupAssigneeId ? Number(backupAssigneeId) : null,
+      next_action: nextAction.trim() || undefined,
+    }
+  }
+
+  const saveDraftOffline = async (reason?: string) => {
+    if (!title.trim()) {
+      setError("Describe brevemente la falla antes de guardar el borrador offline.")
+      return
+    }
+    if (sameAssigneeError) {
+      setError("El responsable principal (titular) y el respaldo deben ser personas distintas.")
+      return
+    }
+    setError(null)
+    const payload = buildCurrentTicketPayload()
+    await enqueueOfflineTicket(
+      payload,
+      selectedFiles.map((s) => s.file),
+      reason
+    )
+    selectedFiles.forEach((s) => {
+      if (s.previewUrl) URL.revokeObjectURL(s.previewUrl)
+    })
+    setSelectedFiles([])
+    setTitle("")
+    setDescription("")
+    setFaultCode("")
+    setNextAction("")
+    setOperationUUID(generateOperationUUID())
+    setOfflineSavedMsg(
+      `Guardado localmente en IndexedDB (UUID ${payload.operation_uuid.slice(0, 10)}…). Se sincronizará una sola vez al recuperar señal sin duplicar la OT.`
+    )
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!token) return
@@ -285,35 +348,22 @@ export function NewTicketForm() {
 
     setSubmitting(true)
     setError(null)
+    setOfflineSavedMsg(null)
     setUploadProgress(0)
+
+    // US-31 / AC05: Si no hay conexión de red, guardar directamente en cola IndexedDB sin perder el trabajo
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      try {
+        await saveDraftOffline("Sin señal al enviar — encolado automáticamente en IndexedDB")
+      } finally {
+        setSubmitting(false)
+      }
+      return
+    }
+
+    const ticketPayload = buildCurrentTicketPayload()
     try {
-      const effectiveModality =
-        modality === "OTRO" && customModality.trim()
-          ? customModality.trim().toUpperCase()
-          : modality
-      const res = await createTicket(token, {
-        operation_uuid: operationUUID,
-        asset_id: equipmentEntryMode === "catalog" && assetId ? Number(assetId) : undefined,
-        site: site.trim(),
-        client_name: clientName.trim() || "SIGNA",
-        modality: effectiveModality,
-        manufacturer: manufacturer.trim(),
-        model: modelName.trim(),
-        serial_number: serialNumber.trim(),
-        origin,
-        source_incident_id: sourceIncidentId.trim() || undefined,
-        source_file: sourceFile.trim() || undefined,
-        source_sha256: sourceSHA256.trim() || undefined,
-        source_log_ref: sourceLogRef.trim() || undefined,
-        title: title.trim(),
-        description: description.trim(),
-        fault_code: faultCode.trim() || undefined,
-        priority,
-        operational_status: operationalStatus,
-        primary_assignee_id: primaryAssigneeId ? Number(primaryAssigneeId) : null,
-        backup_assignee_id: backupAssigneeId ? Number(backupAssigneeId) : null,
-        next_action: nextAction.trim() || undefined,
-      })
+      const res = await createTicket(token, ticketPayload)
 
       // Subir fotos/logs adjuntos en bóveda privada (US-20) asociados a la nueva OT
       if (selectedFiles.length > 0) {
@@ -334,7 +384,11 @@ export function NewTicketForm() {
       setOperationUUID(generateOperationUUID())
       router.push(`/field/tickets/${res.data.id}`)
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Error creando la orden de trabajo")
+      if (isNetworkFailureError(err)) {
+        await saveDraftOffline("Caída de red durante el envío — guardado local en IndexedDB para reintento idempotente")
+      } else {
+        setError(err instanceof Error ? err.message : "Error creando la orden de trabajo")
+      }
     } finally {
       setSubmitting(false)
     }
@@ -380,6 +434,16 @@ export function NewTicketForm() {
           <span>{error}</span>
         </div>
       )}
+
+      {offlineSavedMsg && (
+        <div className="rounded-xl border border-amber-700/70 bg-amber-950/40 p-3.5 text-xs sm:text-sm text-amber-200 flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>{offlineSavedMsg}</span>
+        </div>
+      )}
+
+      {/* US-31: Cola de sincronización IndexedDB */}
+      <OfflineSyncBar />
 
       <form onSubmit={handleSubmit} className="space-y-5">
         {/* Bloque 1: Prioridad P1–P4 (botones táctiles grandes) */}
@@ -719,21 +783,31 @@ export function NewTicketForm() {
           )}
         </div>
 
-        {/* Botón de envío grande táctil */}
-        <button
-          type="submit"
-          disabled={submitting || sameAssigneeError}
-          className="w-full flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm sm:text-base font-bold shadow-lg shadow-cyan-600/25 transition-all disabled:opacity-50 min-h-[52px]"
-        >
-          {submitting ? (
-            <>Guardando OT y evidencias...</>
-          ) : (
-            <>
-              <CheckCircle2 className="w-5 h-5" />
-              Crear Orden de Trabajo ({origin === "manual" ? "Manual" : origin === "telemetry_ct" ? "Auto CT" : "Auto MRI"})
-            </>
-          )}
-        </button>
+        {/* Botones de envío: Confirmar en Servidor o Guardar Borrador Offline (US-31 / AC05) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button
+            type="button"
+            disabled={submitting || sameAssigneeError}
+            onClick={() => void saveDraftOffline("Guardado manualmente como borrador offline en IndexedDB")}
+            className="sm:col-span-1 flex items-center justify-center gap-2 py-3.5 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-200 text-xs sm:text-sm font-bold disabled:opacity-50 min-h-[52px]"
+          >
+            Guardar Borrador Local
+          </button>
+          <button
+            type="submit"
+            disabled={submitting || sameAssigneeError}
+            className="sm:col-span-2 flex items-center justify-center gap-2 py-3.5 px-5 rounded-2xl bg-cyan-600 hover:bg-cyan-500 active:scale-[0.99] text-white text-sm sm:text-base font-bold shadow-lg shadow-cyan-600/25 transition-all disabled:opacity-50 min-h-[52px]"
+          >
+            {submitting ? (
+              <>Guardando OT y evidencias...</>
+            ) : (
+              <>
+                <CheckCircle2 className="w-5 h-5" />
+                Crear Orden de Trabajo ({origin === "manual" ? "Manual" : origin === "telemetry_ct" ? "Auto CT" : "Auto MRI"})
+              </>
+            )}
+          </button>
+        </div>
       </form>
     </div>
   )

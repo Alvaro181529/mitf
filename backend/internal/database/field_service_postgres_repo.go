@@ -94,6 +94,44 @@ func (r *PostgresFieldServiceRepository) SeedDefaultData() error {
 			ON CONFLICT (priority) DO NOTHING
 		`, p.Priority, p.ResponseMinutes, p.EscalationMinutes, p.AutoEscalateGEPhilips, time.Now().UTC())
 	}
+
+	// Sembrar 5 guías técnicas validadas SIGNA (US-30)
+	var guideCount int
+	if err := r.db.QueryRow("SELECT COUNT(*) FROM technical_guides").Scan(&guideCount); err == nil && guideCount == 0 {
+		var authorID, reviewerID int64
+		_ = r.db.QueryRow("SELECT id FROM users WHERE role = 'campo' ORDER BY id ASC LIMIT 1").Scan(&authorID)
+		if authorID == 0 {
+			_ = r.db.QueryRow("SELECT id FROM users ORDER BY id ASC LIMIT 1").Scan(&authorID)
+		}
+		_ = r.db.QueryRow("SELECT id FROM users WHERE role = 'nivel2' ORDER BY id ASC LIMIT 1").Scan(&reviewerID)
+		if reviewerID == 0 {
+			reviewerID = authorID
+		}
+		if authorID > 0 {
+			now := time.Now().UTC()
+			for _, spec := range DefaultSeedTechnicalGuides() {
+				codesJSON, _ := json.Marshal(spec.Guide.FaultCodes)
+				stepsJSON, _ := json.Marshal(spec.Version.Steps)
+				var gid int64
+				err := r.db.QueryRow(`
+					INSERT INTO technical_guides (reference_code, manufacturer, model, modality, subsystem, fault_codes_json, symptom, created_by, created_at, updated_at)
+					VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+					ON CONFLICT (reference_code) DO NOTHING
+					RETURNING id
+				`, spec.Guide.ReferenceCode, spec.Guide.Manufacturer, spec.Guide.Model, spec.Guide.Modality, spec.Guide.Subsystem, string(codesJSON), spec.Guide.Symptom, authorID, now).Scan(&gid)
+				if err == nil && gid > 0 {
+					_, _ = r.db.Exec(`
+						INSERT INTO guide_versions (
+							guide_id, revision, status, scope, safety_prerequisites, tools_required,
+							steps_json, manual_reference, confirmed_solution, author_id, reviewer_id,
+							reviewed_at, validated_at, created_at, updated_at
+						) VALUES ($1, 1, 'validado', $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $10, $10)
+					`, gid, spec.Version.Scope, spec.Version.SafetyPrerequisites, spec.Version.ToolsRequired,
+						string(stepsJSON), spec.Version.ManualReference, spec.Version.ConfirmedSolution, authorID, reviewerID, now)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -2638,4 +2676,570 @@ func (r *PostgresFieldServiceRepository) MarkAllNotificationsRead(userID int64) 
 	}
 	n, _ := res.RowsAffected()
 	return int(n), nil
+}
+
+// ============================================================================
+// US-30: Biblioteca de Procedimientos Versionados y Pasos por OT en PostgreSQL
+// ============================================================================
+
+const guideVersionSelectCols = `
+	v.id, v.guide_id, COALESCE(g.reference_code, ''), v.revision, v.status,
+	COALESCE(v.scope, ''), COALESCE(v.safety_prerequisites, ''), COALESCE(v.tools_required, ''),
+	v.steps_json, COALESCE(v.manual_reference, ''), COALESCE(v.confirmed_solution, ''),
+	v.source_work_order_id, v.author_id, COALESCE(ua.full_name, ''),
+	v.reviewer_id, COALESCE(ur.full_name, ''), COALESCE(v.review_notes, ''),
+	v.reviewed_at, v.validated_at, v.archived_at, v.created_at, v.updated_at
+`
+
+const guideVersionFromJoins = `
+	FROM guide_versions v
+	LEFT JOIN technical_guides g ON g.id = v.guide_id
+	LEFT JOIN users ua ON ua.id = v.author_id
+	LEFT JOIN users ur ON ur.id = v.reviewer_id
+`
+
+func scanGuideVersionRow(s interface{ Scan(dest ...interface{}) error }) (*models.GuideVersion, error) {
+	var v models.GuideVersion
+	var stepsBytes []byte
+	var srcWO, revID sql.NullInt64
+	var revAt, valAt, archAt sql.NullTime
+	if err := s.Scan(
+		&v.ID, &v.GuideID, &v.ReferenceCode, &v.Revision, &v.Status,
+		&v.Scope, &v.SafetyPrerequisites, &v.ToolsRequired,
+		&stepsBytes, &v.ManualReference, &v.ConfirmedSolution,
+		&srcWO, &v.AuthorID, &v.AuthorName,
+		&revID, &v.ReviewerName, &v.ReviewNotes,
+		&revAt, &valAt, &archAt, &v.CreatedAt, &v.UpdatedAt,
+	); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if len(stepsBytes) > 0 {
+		_ = json.Unmarshal(stepsBytes, &v.Steps)
+	}
+	if v.Steps == nil {
+		v.Steps = []models.GuideStepDefinition{}
+	}
+	if srcWO.Valid {
+		x := srcWO.Int64
+		v.SourceWorkOrderID = &x
+	}
+	if revID.Valid {
+		x := revID.Int64
+		v.ReviewerID = &x
+	}
+	if revAt.Valid {
+		t := revAt.Time.UTC()
+		v.ReviewedAt = &t
+	}
+	if valAt.Valid {
+		t := valAt.Time.UTC()
+		v.ValidatedAt = &t
+	}
+	if archAt.Valid {
+		t := archAt.Time.UTC()
+		v.ArchivedAt = &t
+	}
+	v.CreatedAt = v.CreatedAt.UTC()
+	v.UpdatedAt = v.UpdatedAt.UTC()
+	return &v, nil
+}
+
+func (r *PostgresFieldServiceRepository) loadGuideVersionsPG(g *models.TechnicalGuide) error {
+	rows, err := r.db.Query(`SELECT `+guideVersionSelectCols+guideVersionFromJoins+` WHERE v.guide_id = $1 ORDER BY v.revision DESC`, g.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	vers := []models.GuideVersion{}
+	for rows.Next() {
+		v, err := scanGuideVersionRow(rows)
+		if err != nil {
+			return err
+		}
+		vers = append(vers, *v)
+	}
+	g.Versions = vers
+	if len(vers) > 0 {
+		latest := vers[0]
+		g.LatestRevision = latest.Revision
+		g.LatestStatus = latest.Status
+		g.CurrentVersion = &latest
+	}
+	return nil
+}
+
+func (r *PostgresFieldServiceRepository) ListGuides(filter GuideFilter) ([]models.TechnicalGuide, error) {
+	rows, err := r.db.Query(`
+		SELECT g.id, g.reference_code, g.manufacturer, g.model, g.modality, g.subsystem,
+		       g.fault_codes_json, g.symptom, g.created_by, COALESCE(u.full_name, ''),
+		       g.created_at, g.updated_at
+		FROM technical_guides g
+		LEFT JOIN users u ON u.id = g.created_by
+		ORDER BY g.id ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	q := strings.ToLower(strings.TrimSpace(filter.Query))
+	mfg := strings.ToLower(strings.TrimSpace(filter.Manufacturer))
+	mdl := strings.ToLower(strings.TrimSpace(filter.Model))
+	mod := strings.ToLower(strings.TrimSpace(filter.Modality))
+	code := strings.ToLower(strings.TrimSpace(filter.Code))
+	sym := strings.ToLower(strings.TrimSpace(filter.Symptom))
+	st := strings.ToLower(strings.TrimSpace(filter.Status))
+
+	out := []models.TechnicalGuide{}
+	for rows.Next() {
+		var g models.TechnicalGuide
+		var codesBytes []byte
+		if err := rows.Scan(
+			&g.ID, &g.ReferenceCode, &g.Manufacturer, &g.Model, &g.Modality, &g.Subsystem,
+			&codesBytes, &g.Symptom, &g.CreatedBy, &g.CreatedByName, &g.CreatedAt, &g.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		if len(codesBytes) > 0 {
+			_ = json.Unmarshal(codesBytes, &g.FaultCodes)
+		}
+		if g.FaultCodes == nil {
+			g.FaultCodes = []string{}
+		}
+		g.CreatedAt = g.CreatedAt.UTC()
+		g.UpdatedAt = g.UpdatedAt.UTC()
+		if err := r.loadGuideVersionsPG(&g); err != nil {
+			return nil, err
+		}
+
+		if !filter.IncludeArchived && st == "" && strings.EqualFold(g.LatestStatus, "archivado") {
+			continue
+		}
+		if st != "" && !strings.EqualFold(g.LatestStatus, st) {
+			continue
+		}
+		if mfg != "" && !strings.Contains(strings.ToLower(g.Manufacturer), mfg) {
+			continue
+		}
+		if mdl != "" && !strings.Contains(strings.ToLower(g.Model), mdl) {
+			continue
+		}
+		if mod != "" && !strings.EqualFold(g.Modality, mod) {
+			continue
+		}
+		if sym != "" && !strings.Contains(strings.ToLower(g.Symptom+" "+g.Subsystem), sym) {
+			continue
+		}
+		if code != "" {
+			matchedCode := strings.Contains(strings.ToLower(g.ReferenceCode), code)
+			for _, fc := range g.FaultCodes {
+				if strings.Contains(strings.ToLower(fc), code) {
+					matchedCode = true
+					break
+				}
+			}
+			if !matchedCode {
+				continue
+			}
+		}
+		if q != "" {
+			manualRef := ""
+			if g.CurrentVersion != nil {
+				manualRef = g.CurrentVersion.ManualReference
+			}
+			hay := strings.ToLower(g.ReferenceCode + " " + g.Manufacturer + " " + g.Model + " " + g.Modality + " " + g.Subsystem + " " + g.Symptom + " " + strings.Join(g.FaultCodes, " ") + " " + manualRef)
+			if !strings.Contains(hay, q) {
+				continue
+			}
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) GetGuideByID(id int64) (*models.TechnicalGuide, error) {
+	var g models.TechnicalGuide
+	var codesBytes []byte
+	err := r.db.QueryRow(`
+		SELECT g.id, g.reference_code, g.manufacturer, g.model, g.modality, g.subsystem,
+		       g.fault_codes_json, g.symptom, g.created_by, COALESCE(u.full_name, ''),
+		       g.created_at, g.updated_at
+		FROM technical_guides g
+		LEFT JOIN users u ON u.id = g.created_by
+		WHERE g.id = $1
+	`, id).Scan(
+		&g.ID, &g.ReferenceCode, &g.Manufacturer, &g.Model, &g.Modality, &g.Subsystem,
+		&codesBytes, &g.Symptom, &g.CreatedBy, &g.CreatedByName, &g.CreatedAt, &g.UpdatedAt,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if len(codesBytes) > 0 {
+		_ = json.Unmarshal(codesBytes, &g.FaultCodes)
+	}
+	if g.FaultCodes == nil {
+		g.FaultCodes = []string{}
+	}
+	g.CreatedAt = g.CreatedAt.UTC()
+	g.UpdatedAt = g.UpdatedAt.UTC()
+	if err := r.loadGuideVersionsPG(&g); err != nil {
+		return nil, err
+	}
+	return &g, nil
+}
+
+func (r *PostgresFieldServiceRepository) GetGuideVersionByID(versionID int64) (*models.GuideVersion, error) {
+	return scanGuideVersionRow(r.db.QueryRow(`SELECT `+guideVersionSelectCols+guideVersionFromJoins+` WHERE v.id = $1`, versionID))
+}
+
+func (r *PostgresFieldServiceRepository) CreateGuideWithInitialVersion(g *models.TechnicalGuide, v *models.GuideVersion) (*models.TechnicalGuide, error) {
+	tx, err := r.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := time.Now().UTC()
+	ref := strings.ToUpper(strings.TrimSpace(g.ReferenceCode))
+	if ref == "" {
+		ref = fmt.Sprintf("GUI-%s-%d", strings.ToUpper(strings.TrimSpace(g.Modality)), now.Unix()%100000)
+	}
+	codesJSON, _ := json.Marshal(g.FaultCodes)
+	if len(g.FaultCodes) == 0 {
+		codesJSON = []byte("[]")
+	}
+	var gid int64
+	err = tx.QueryRow(`
+		INSERT INTO technical_guides (reference_code, manufacturer, model, modality, subsystem, fault_codes_json, symptom, created_by, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9)
+		RETURNING id
+	`, ref, g.Manufacturer, g.Model, g.Modality, g.Subsystem, string(codesJSON), g.Symptom, g.CreatedBy, now).Scan(&gid)
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "unique") {
+			return nil, ErrDuplicate
+		}
+		return nil, err
+	}
+	stepsJSON, _ := json.Marshal(v.Steps)
+	if len(v.Steps) == 0 {
+		stepsJSON = []byte("[]")
+	}
+	st := v.Status
+	if st == "" {
+		st = "borrador"
+	}
+	_, err = tx.Exec(`
+		INSERT INTO guide_versions (
+			guide_id, revision, status, scope, safety_prerequisites, tools_required,
+			steps_json, manual_reference, confirmed_solution, source_work_order_id,
+			author_id, created_at, updated_at
+		) VALUES ($1, 1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+	`, gid, st, v.Scope, v.SafetyPrerequisites, v.ToolsRequired, string(stepsJSON), v.ManualReference, v.ConfirmedSolution, v.SourceWorkOrderID, v.AuthorID, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return r.GetGuideByID(gid)
+}
+
+func (r *PostgresFieldServiceRepository) CreateGuideRevision(guideID int64, v *models.GuideVersion) (*models.GuideVersion, *models.TechnicalGuide, error) {
+	if _, err := r.GetGuideByID(guideID); err != nil {
+		return nil, nil, err
+	}
+	var maxRev int
+	_ = r.db.QueryRow(`SELECT COALESCE(MAX(revision), 0) FROM guide_versions WHERE guide_id = $1`, guideID).Scan(&maxRev)
+	now := time.Now().UTC()
+	stepsJSON, _ := json.Marshal(v.Steps)
+	if len(v.Steps) == 0 {
+		stepsJSON = []byte("[]")
+	}
+	var verID int64
+	err := r.db.QueryRow(`
+		INSERT INTO guide_versions (
+			guide_id, revision, status, scope, safety_prerequisites, tools_required,
+			steps_json, manual_reference, confirmed_solution, source_work_order_id,
+			author_id, created_at, updated_at
+		) VALUES ($1, $2, 'borrador', $3, $4, $5, $6, $7, $8, $9, $10, $11, $11)
+		RETURNING id
+	`, guideID, maxRev+1, v.Scope, v.SafetyPrerequisites, v.ToolsRequired, string(stepsJSON), v.ManualReference, v.ConfirmedSolution, v.SourceWorkOrderID, v.AuthorID, now).Scan(&verID)
+	if err != nil {
+		return nil, nil, err
+	}
+	_, _ = r.db.Exec(`UPDATE technical_guides SET updated_at = $1 WHERE id = $2`, now, guideID)
+	ev, err := r.GetGuideVersionByID(verID)
+	if err != nil {
+		return nil, nil, err
+	}
+	eg, err := r.GetGuideByID(guideID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ev, eg, nil
+}
+
+func (r *PostgresFieldServiceRepository) UpdateDraftGuideVersion(versionID int64, patch *models.GuideVersion) (*models.GuideVersion, error) {
+	cur, err := r.GetGuideVersionByID(versionID)
+	if err != nil {
+		return nil, err
+	}
+	if cur.Status != "borrador" {
+		return nil, fmt.Errorf("%w: una versión en estado '%s' es inmutable; cree una nueva revisión", ErrVersionConflict, cur.Status)
+	}
+	if patch.Scope != "" {
+		cur.Scope = patch.Scope
+	}
+	if patch.SafetyPrerequisites != "" {
+		cur.SafetyPrerequisites = patch.SafetyPrerequisites
+	}
+	if patch.ToolsRequired != "" {
+		cur.ToolsRequired = patch.ToolsRequired
+	}
+	if patch.ManualReference != "" {
+		cur.ManualReference = patch.ManualReference
+	}
+	if patch.ConfirmedSolution != "" {
+		cur.ConfirmedSolution = patch.ConfirmedSolution
+	}
+	if len(patch.Steps) > 0 {
+		cur.Steps = patch.Steps
+	}
+	stepsJSON, _ := json.Marshal(cur.Steps)
+	now := time.Now().UTC()
+	_, err = r.db.Exec(`
+		UPDATE guide_versions
+		SET scope = $1, safety_prerequisites = $2, tools_required = $3,
+		    steps_json = $4, manual_reference = $5, confirmed_solution = $6, updated_at = $7
+		WHERE id = $8
+	`, cur.Scope, cur.SafetyPrerequisites, cur.ToolsRequired, string(stepsJSON), cur.ManualReference, cur.ConfirmedSolution, now, versionID)
+	if err != nil {
+		return nil, err
+	}
+	return r.GetGuideVersionByID(versionID)
+}
+
+func (r *PostgresFieldServiceRepository) TransitionGuideVersionStatus(versionID int64, toStatus string, reviewerID int64, reviewNotes string) (*models.GuideVersion, error) {
+	cur, err := r.GetGuideVersionByID(versionID)
+	if err != nil {
+		return nil, err
+	}
+	to := strings.ToLower(strings.TrimSpace(toStatus))
+	if !models.CanTransitionGuideStatus(cur.Status, to) {
+		return nil, fmt.Errorf("%w: transición de guía no permitida (%s -> %s)", ErrInvalidInput, cur.Status, to)
+	}
+	now := time.Now().UTC()
+	var revPtr interface{}
+	var revAtPtr interface{}
+	if reviewerID > 0 && (to == "validado" || to == "borrador" || to == "archivado") {
+		revPtr = reviewerID
+		revAtPtr = now
+	}
+	_, err = r.db.Exec(`
+		UPDATE guide_versions
+		SET status = $1,
+		    reviewer_id = COALESCE($2, reviewer_id),
+		    review_notes = CASE WHEN $3 <> '' THEN $3 ELSE review_notes END,
+		    reviewed_at = COALESCE($4, reviewed_at),
+		    validated_at = CASE WHEN $1 = 'validado' THEN $5 ELSE validated_at END,
+		    archived_at = CASE WHEN $1 = 'archivado' THEN $5 ELSE archived_at END,
+		    updated_at = $5
+		WHERE id = $6
+	`, to, revPtr, strings.TrimSpace(reviewNotes), revAtPtr, now, versionID)
+	if err != nil {
+		return nil, err
+	}
+	return r.GetGuideVersionByID(versionID)
+}
+
+func (r *PostgresFieldServiceRepository) LinkGuideVersionToWorkOrder(workOrderID int64, guideVersionID int64, linkedBy int64) (*models.TicketGuideLink, error) {
+	v, err := r.GetGuideVersionByID(guideVersionID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	_, err = r.db.Exec(`
+		INSERT INTO ticket_guide_links (work_order_id, guide_id, guide_version_id, linked_by, linked_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (work_order_id, guide_version_id) DO NOTHING
+	`, workOrderID, v.GuideID, guideVersionID, linkedBy, now)
+	if err != nil {
+		return nil, err
+	}
+	links, err := r.ListTicketGuides(workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range links {
+		if links[i].GuideVersionID == guideVersionID {
+			return &links[i], nil
+		}
+	}
+	return nil, ErrNotFound
+}
+
+func (r *PostgresFieldServiceRepository) ListTicketGuides(workOrderID int64) ([]models.TicketGuideLink, error) {
+	rows, err := r.db.Query(`
+		SELECT l.id, l.work_order_id, l.guide_id, l.guide_version_id,
+		       COALESCE(g.reference_code, ''), v.revision, v.status,
+		       COALESCE(g.manufacturer, ''), COALESCE(g.model, ''), COALESCE(g.subsystem, ''),
+		       COALESCE(g.symptom, ''), COALESCE(v.manual_reference, ''),
+		       l.linked_by, COALESCE(u.full_name, ''), l.linked_at, v.steps_json
+		FROM ticket_guide_links l
+		JOIN guide_versions v ON v.id = l.guide_version_id
+		JOIN technical_guides g ON g.id = l.guide_id
+		LEFT JOIN users u ON u.id = l.linked_by
+		WHERE l.work_order_id = $1
+		ORDER BY l.id ASC
+	`, workOrderID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []models.TicketGuideLink{}
+	for rows.Next() {
+		var l models.TicketGuideLink
+		var stepsBytes []byte
+		if err := rows.Scan(
+			&l.ID, &l.WorkOrderID, &l.GuideID, &l.GuideVersionID,
+			&l.ReferenceCode, &l.Revision, &l.GuideStatus,
+			&l.Manufacturer, &l.Model, &l.Subsystem,
+			&l.Symptom, &l.ManualReference,
+			&l.LinkedBy, &l.LinkedByName, &l.LinkedAt, &stepsBytes,
+		); err != nil {
+			return nil, err
+		}
+		l.LinkedAt = l.LinkedAt.UTC()
+		var defs []models.GuideStepDefinition
+		if len(stepsBytes) > 0 {
+			_ = json.Unmarshal(stepsBytes, &defs)
+		}
+		// Cargar resultados registrados
+		execMap := map[int]models.TicketGuideStepExecution{}
+		sRows, err := r.db.Query(`
+			SELECT s.id, s.step_number, s.outcome, COALESCE(s.notes, ''), COALESCE(s.evidence_attachment_id, ''),
+			       s.intervention_id, s.recorded_by, COALESCE(u.full_name, ''), s.recorded_at
+			FROM ticket_guide_steps s
+			LEFT JOIN users u ON u.id = s.recorded_by
+			WHERE s.work_order_id = $1 AND s.guide_version_id = $2
+		`, workOrderID, l.GuideVersionID)
+		if err == nil {
+			for sRows.Next() {
+				var ex models.TicketGuideStepExecution
+				var ivID, recBy sql.NullInt64
+				var recAt sql.NullTime
+				if err := sRows.Scan(&ex.ID, &ex.StepNumber, &ex.Outcome, &ex.Notes, &ex.EvidenceAttachmentID, &ivID, &recBy, &ex.RecordedByName, &recAt); err == nil {
+					if ivID.Valid {
+						x := ivID.Int64
+						ex.InterventionID = &x
+					}
+					if recBy.Valid {
+						x := recBy.Int64
+						ex.RecordedBy = &x
+					}
+					if recAt.Valid {
+						t := recAt.Time.UTC()
+						ex.RecordedAt = &t
+					}
+					execMap[ex.StepNumber] = ex
+				}
+			}
+			sRows.Close()
+		}
+		steps := make([]models.TicketGuideStepExecution, 0, len(defs))
+		for _, def := range defs {
+			if ex, ok := execMap[def.StepNumber]; ok {
+				ex.WorkOrderID = workOrderID
+				ex.GuideVersionID = l.GuideVersionID
+				ex.StepTitle = def.Title
+				ex.StepInstruction = def.Instruction
+				ex.ExpectedResult = def.ExpectedResult
+				steps = append(steps, ex)
+			} else {
+				steps = append(steps, models.TicketGuideStepExecution{
+					WorkOrderID:     workOrderID,
+					GuideVersionID:  l.GuideVersionID,
+					StepNumber:      def.StepNumber,
+					StepTitle:       def.Title,
+					StepInstruction: def.Instruction,
+					ExpectedResult:  def.ExpectedResult,
+					Outcome:         "pendiente",
+				})
+			}
+		}
+		l.Steps = steps
+		out = append(out, l)
+	}
+	return out, nil
+}
+
+func (r *PostgresFieldServiceRepository) RecordTicketGuideStep(workOrderID int64, guideVersionID int64, stepNumber int, outcome string, notes string, evidenceAttID string, interventionID *int64, actorID int64) (*models.TicketGuideStepExecution, error) {
+	v, err := r.GetGuideVersionByID(guideVersionID)
+	if err != nil {
+		return nil, err
+	}
+	var matchedDef *models.GuideStepDefinition
+	for i := range v.Steps {
+		if v.Steps[i].StepNumber == stepNumber {
+			matchedDef = &v.Steps[i]
+			break
+		}
+	}
+	if matchedDef == nil {
+		return nil, ErrNotFound
+	}
+	var linked bool
+	_ = r.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ticket_guide_links WHERE work_order_id = $1 AND guide_version_id = $2)`, workOrderID, guideVersionID).Scan(&linked)
+	if !linked {
+		return nil, ErrNotFound
+	}
+	now := time.Now().UTC()
+	var id int64
+	err = r.db.QueryRow(`
+		INSERT INTO ticket_guide_steps (work_order_id, guide_version_id, step_number, outcome, notes, evidence_attachment_id, intervention_id, recorded_by, recorded_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+		ON CONFLICT (work_order_id, guide_version_id, step_number)
+		DO UPDATE SET outcome = EXCLUDED.outcome, notes = EXCLUDED.notes, evidence_attachment_id = EXCLUDED.evidence_attachment_id,
+		              intervention_id = EXCLUDED.intervention_id, recorded_by = EXCLUDED.recorded_by, recorded_at = EXCLUDED.recorded_at
+		RETURNING id
+	`, workOrderID, guideVersionID, stepNumber, outcome, strings.TrimSpace(notes), strings.TrimSpace(evidenceAttID), interventionID, actorID, now).Scan(&id)
+	if err != nil {
+		return nil, err
+	}
+	uid := actorID
+	actorName := ""
+	if u, err := r.GetUserByID(actorID); err == nil {
+		actorName = u.FullName
+	}
+	return &models.TicketGuideStepExecution{
+		ID:                   id,
+		WorkOrderID:          workOrderID,
+		GuideVersionID:       guideVersionID,
+		StepNumber:           stepNumber,
+		StepTitle:            matchedDef.Title,
+		StepInstruction:      matchedDef.Instruction,
+		ExpectedResult:       matchedDef.ExpectedResult,
+		Outcome:              outcome,
+		Notes:                strings.TrimSpace(notes),
+		EvidenceAttachmentID: strings.TrimSpace(evidenceAttID),
+		InterventionID:       interventionID,
+		RecordedBy:           &uid,
+		RecordedByName:       actorName,
+		RecordedAt:           &now,
+	}, nil
+}
+
+func (r *PostgresFieldServiceRepository) HasLinkedGuideOrDraft(workOrderID int64) (bool, error) {
+	var exists bool
+	err := r.db.QueryRow(`
+		SELECT EXISTS(SELECT 1 FROM ticket_guide_links WHERE work_order_id = $1)
+		    OR EXISTS(SELECT 1 FROM guide_versions WHERE source_work_order_id = $1)
+	`, workOrderID).Scan(&exists)
+	return exists, err
 }

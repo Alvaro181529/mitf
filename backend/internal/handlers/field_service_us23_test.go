@@ -411,7 +411,8 @@ func TestManualTicketsAnyEquipmentAllActorsEndToEnd(t *testing.T) {
 	reqClose := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/"+tidStr+"/transitions", strings.NewReader(`{
 		"to_status":"cerrada",
 		"version":5,
-		"reason":"Verificación de aceptación documentada"
+		"reason":"Verificación de aceptación documentada",
+		"create_pending_draft":true
 	}`))
 	reqClose.Header.Set("Authorization", "Bearer "+tokens["jhonathan"])
 	reqClose.Header.Set("Content-Type", "application/json")

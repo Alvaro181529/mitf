@@ -594,6 +594,8 @@ export async function fetchTicketDetail(
   attachments: AttachmentRecord[]
   allowed_transitions?: string[]
   has_verification?: boolean
+  has_guide_or_draft?: boolean
+  linked_guides?: TicketGuideLinkRecord[]
   assignments?: WorkOrderAssignmentRecord[]
   pending_handoff?: WorkOrderAssignmentRecord | null
   escalations?: WorkOrderEscalationRecord[]
@@ -616,6 +618,9 @@ export async function transitionTicket(
     to_status: string
     version: number
     reason?: string
+    guide_version_id?: number
+    create_pending_draft?: boolean
+    pending_draft_assignee_id?: number
   }
 ): Promise<{
   message: string
@@ -1387,5 +1392,249 @@ export async function fetchManagementDashboard(
     cache: "no-store",
     headers: authHeaders(token),
   })
+  return parseJsonOrThrow(res)
+}
+
+// ---------- US-30: Biblioteca de Procedimientos Versionados y Pasos por OT (AC06) ----------
+
+export type GuideStatus = "borrador" | "en_revision" | "validado" | "archivado"
+export type GuideStepOutcome =
+  | "pendiente"
+  | "confirmado"
+  | "no_conforme"
+  | "inconcluso"
+  | "no_aplicable"
+
+export interface GuideStepDefinitionRecord {
+  step_number: number
+  title: string
+  instruction: string
+  expected_result?: string
+}
+
+export interface GuideVersionRecord {
+  id: number
+  guide_id: number
+  reference_code?: string
+  revision: number
+  status: GuideStatus | string
+  scope?: string
+  safety_prerequisites?: string
+  tools_required?: string
+  steps: GuideStepDefinitionRecord[]
+  manual_reference?: string
+  confirmed_solution?: string
+  source_work_order_id?: number | null
+  author_id: number
+  author_name?: string
+  reviewer_id?: number | null
+  reviewer_name?: string
+  review_notes?: string
+  reviewed_at?: string | null
+  validated_at?: string | null
+  archived_at?: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface TechnicalGuideRecord {
+  id: number
+  reference_code: string
+  manufacturer: string
+  model: string
+  modality: string
+  subsystem: string
+  fault_codes: string[]
+  symptom: string
+  latest_revision: number
+  latest_status: GuideStatus | string
+  current_version?: GuideVersionRecord | null
+  versions?: GuideVersionRecord[]
+  created_by: number
+  created_by_name?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface TicketGuideStepExecutionRecord {
+  id?: number
+  work_order_id: number
+  guide_version_id: number
+  step_number: number
+  step_title: string
+  step_instruction: string
+  expected_result?: string
+  outcome: GuideStepOutcome | string
+  notes?: string
+  evidence_attachment_id?: string
+  intervention_id?: number | null
+  recorded_by?: number | null
+  recorded_by_name?: string
+  recorded_at?: string | null
+}
+
+export interface TicketGuideLinkRecord {
+  id: number
+  work_order_id: number
+  guide_id: number
+  guide_version_id: number
+  reference_code: string
+  revision: number
+  guide_status: GuideStatus | string
+  manufacturer: string
+  model: string
+  subsystem: string
+  symptom: string
+  manual_reference?: string
+  linked_by: number
+  linked_by_name?: string
+  linked_at: string
+  steps: TicketGuideStepExecutionRecord[]
+}
+
+export async function fetchGuides(
+  token: string,
+  params?: {
+    q?: string
+    manufacturer?: string
+    model?: string
+    modality?: string
+    code?: string
+    symptom?: string
+    status?: string
+    include_archived?: boolean
+  }
+): Promise<{ total: number; data: TechnicalGuideRecord[] }> {
+  const url = new URL(`${BASE_URL}/api/v1/guides`)
+  if (params?.q) url.searchParams.set("q", params.q)
+  if (params?.manufacturer) url.searchParams.set("manufacturer", params.manufacturer)
+  if (params?.model) url.searchParams.set("model", params.model)
+  if (params?.modality) url.searchParams.set("modality", params.modality)
+  if (params?.code) url.searchParams.set("code", params.code)
+  if (params?.symptom) url.searchParams.set("symptom", params.symptom)
+  if (params?.status) url.searchParams.set("status", params.status)
+  if (params?.include_archived) url.searchParams.set("include_archived", "true")
+  const res = await fetch(url.toString(), {
+    cache: "no-store",
+    headers: authHeaders(token),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createGuide(
+  token: string,
+  payload: {
+    reference_code?: string
+    manufacturer: string
+    model: string
+    modality?: string
+    subsystem: string
+    fault_codes?: string[]
+    symptom: string
+    scope?: string
+    safety_prerequisites?: string
+    tools_required?: string
+    steps: { title: string; instruction: string; expected_result?: string }[]
+    manual_reference?: string
+    confirmed_solution?: string
+    source_work_order_id?: number
+  }
+): Promise<{ message: string; data: TechnicalGuideRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/guides`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function createGuideRevision(
+  token: string,
+  guideId: number,
+  payload: {
+    scope?: string
+    safety_prerequisites?: string
+    tools_required?: string
+    steps?: { title: string; instruction: string; expected_result?: string }[]
+    manual_reference?: string
+    confirmed_solution?: string
+  }
+): Promise<{ message: string; version: GuideVersionRecord; guide: TechnicalGuideRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/guides/${guideId}/versions`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function updateDraftGuideVersion(
+  token: string,
+  guideId: number,
+  versionId: number,
+  payload: {
+    scope?: string
+    safety_prerequisites?: string
+    tools_required?: string
+    steps?: { title: string; instruction: string; expected_result?: string }[]
+    manual_reference?: string
+    confirmed_solution?: string
+  }
+): Promise<{ message: string; data: GuideVersionRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/guides/${guideId}/versions/${versionId}`, {
+    method: "PATCH",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function transitionGuideVersion(
+  token: string,
+  guideId: number,
+  versionId: number,
+  payload: { to_status: GuideStatus; review_notes?: string }
+): Promise<{ message: string; data: GuideVersionRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/guides/${guideId}/versions/${versionId}/transition`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function linkGuideToTicket(
+  token: string,
+  ticketId: number,
+  guideVersionId: number
+): Promise<{ message: string; data: TicketGuideLinkRecord }> {
+  const res = await fetch(`${BASE_URL}/api/v1/tickets/${ticketId}/guides`, {
+    method: "POST",
+    headers: { ...authHeaders(token), "Content-Type": "application/json" },
+    body: JSON.stringify({ guide_version_id: guideVersionId }),
+  })
+  return parseJsonOrThrow(res)
+}
+
+export async function recordTicketGuideStep(
+  token: string,
+  ticketId: number,
+  guideVersionId: number,
+  stepNumber: number,
+  payload: {
+    outcome: Exclude<GuideStepOutcome, "pendiente">
+    notes?: string
+    evidence_attachment_id?: string
+    intervention_id?: number
+  }
+): Promise<{ message: string; data: TicketGuideStepExecutionRecord }> {
+  const res = await fetch(
+    `${BASE_URL}/api/v1/tickets/${ticketId}/guides/${guideVersionId}/steps/${stepNumber}`,
+    {
+      method: "POST",
+      headers: { ...authHeaders(token), "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  )
   return parseJsonOrThrow(res)
 }
